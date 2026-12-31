@@ -1,89 +1,77 @@
 /**
- * Contrato tipado entre a UI e a casca Tauri.
+ * Contrato tipado entre a UI e a casca Tauri (Catálogo v2).
  *
  * A UI nunca chama `invoke`/`listen` diretamente: tudo passa por aqui. Os tipos espelham
- * `crates/core/src/model.rs` (serde camelCase). T4 pode mockar este módulo nos testes;
- * T5 implementa os comandos e eventos correspondentes em `src-tauri`.
+ * `crates/core/src/model.rs` (serde camelCase).
  */
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
 // ---------------------------------------------------------------------------
-// Tipos do domínio (espelham o core)
+// Tipos do domínio (espelham o core v2)
 // ---------------------------------------------------------------------------
 
 export type UserType = 'human' | 'agent';
-export type InterfaceKind = 'app' | 'cli' | 'mcp' | 'skill';
+export type ToolType = 'app' | 'cli' | 'mcp' | 'skill' | 'other';
+export type ToolStatus = 'idea' | 'development' | 'ready' | 'archived';
+export type ToolSource = 'workspace' | 'internal' | 'external';
+export type ActionKind = 'open' | 'run' | 'install';
 export type AgentId = 'opencode' | 'copilot';
 export type IntegrationKind = 'mcp' | 'skill';
-export type Permission =
-  | 'filesystem:read'
-  | 'filesystem:write'
-  | 'network'
-  | 'process:spawn'
-  | 'environment:read'
-  | 'clipboard';
 
-export type ArgKind = 'string' | 'boolean';
-export type ArgValue = string | boolean;
-export type ArgsInput = Record<string, ArgValue>;
-
-export interface ArgSpec {
-  name: string;
-  flag?: string | null;
-  kind: ArgKind;
-  required: boolean;
-  default?: ArgValue | null;
-  description?: string | null;
-}
-
-export interface AppInterface {
-  entry: string;
-  title?: string | null;
-}
-
-export interface CliInterface {
-  args: ArgSpec[];
-}
-
-export interface McpInterface {
-  transport: 'stdio';
-}
-
-export interface SkillInterface {
-  entry: string;
-}
-
-export interface Interfaces {
-  app?: AppInterface | null;
-  cli?: CliInterface | null;
-  mcp?: McpInterface | null;
-  skill?: SkillInterface | null;
-}
-
-export interface OsCommands {
-  run?: string[] | null;
-  mcp?: string[] | null;
+export interface OpenAction {
+  label?: string | null;
+  path?: string | null;
+  command?: string[] | null;
   cwd?: string | null;
 }
 
-export interface Commands {
-  windows?: OsCommands | null;
-  linux?: OsCommands | null;
+export interface RunAction {
+  label?: string | null;
+  command: string[];
+  cwd?: string | null;
 }
 
-export interface Manifest {
-  schemaVersion: number;
+export interface InstallAction {
+  label?: string | null;
+  instructions?: string | null;
+  command?: string[] | null;
+  cwd?: string | null;
+}
+
+export interface McpAction {
+  serverName?: string | null;
+  instructions?: string | null;
+  config?: Record<string, unknown> | null;
+}
+
+export interface SkillAction {
+  entry?: string | null;
+  instructions?: string | null;
+}
+
+export interface ToolActions {
+  open?: OpenAction | null;
+  run?: RunAction | null;
+  install?: InstallAction | null;
+  mcp?: McpAction | null;
+  skill?: SkillAction | null;
+}
+
+export interface ToolCard {
+  schemaVersion?: number | null;
   id: string;
   name: string;
-  description: string;
-  version: string;
-  category: string;
-  users: UserType[];
-  requirements: string[];
-  commands: Commands;
-  permissions: Permission[];
-  interfaces: Interfaces;
+  type: ToolType;
+  description?: string | null;
+  version?: string | null;
+  status?: ToolStatus | null;
+  category?: string | null;
+  tags?: string[] | null;
+  users?: UserType[] | null;
+  link?: string | null;
+  notes?: string | null;
+  actions?: ToolActions | null;
 }
 
 export type IssueSeverity = 'error' | 'warning';
@@ -100,17 +88,20 @@ export interface ToolIssue {
 export interface Tool {
   id: string;
   name: string;
+  type: ToolType;
   description: string;
   version: string;
+  status: ToolStatus;
   category: string;
+  tags: string[];
   users: UserType[];
-  requirements: string[];
-  commands: Commands;
-  permissions: Permission[];
-  interfaces: Interfaces;
-  manifest: Manifest;
+  link?: string | null;
+  notes: string;
+  actions: ToolActions;
+  card: ToolCard;
   dir: string;
-  fingerprint: string;
+  source: ToolSource;
+  pathExists: boolean;
   warnings: ToolIssue[];
 }
 
@@ -119,6 +110,23 @@ export interface ToolSnapshot {
   issues: ToolIssue[];
   scannedAt: string;
   toolsDir: string;
+}
+
+export interface FolderInspection {
+  path: string;
+  folderName: string;
+  exists: boolean;
+  hasManifest: boolean;
+  manifestError?: string | null;
+  hasReadme: boolean;
+  hasSkillMd: boolean;
+  suggestedCard: ToolCard;
+}
+
+export interface AddToolInput {
+  path: string;
+  card: ToolCard;
+  useInternalManifest?: boolean;
 }
 
 export type DocSource = 'readme' | 'skill' | 'generated';
@@ -135,31 +143,17 @@ export interface ResolvedCommand {
   cwd: string;
 }
 
-export interface RunRequest {
+export interface RunActionRequest {
   toolId: string;
-  args: ArgsInput;
+  action: ActionKind;
 }
-
-export interface ApprovalRequest {
-  toolId: string;
-  toolName: string;
-  toolVersion: string;
-  fingerprint: string;
-  command: ResolvedCommand;
-  permissions: Permission[];
-  interfaces: InterfaceKind[];
-}
-
-export type StartRunOutcome =
-  | { status: 'started'; run: RunRecord }
-  | { status: 'approvalRequired'; approval: ApprovalRequest };
 
 export type RunStatus = 'running' | 'exited' | 'failed' | 'stopped' | 'interrupted';
 
 export interface RunRecord {
   id: string;
   toolId: string;
-  toolVersion: string;
+  action: ActionKind;
   command: ResolvedCommand;
   status: RunStatus;
   exitCode: number | null;
@@ -183,37 +177,18 @@ export interface ActivationStatus {
   agent: AgentId;
   kind: IntegrationKind;
   state: ActivationState;
-  interfaceAvailable: boolean;
+  available: boolean;
   message?: string | null;
   targetPath?: string | null;
   entryKey?: string | null;
-  command?: ResolvedCommand | null;
-}
-
-export type ScaffoldTemplate = 'cli-python' | 'mcp-python' | 'skill' | 'app-html';
-
-export interface ScaffoldSpec {
-  template: ScaffoldTemplate;
-  id: string;
-  name: string;
-  description: string;
-  category: string;
-  users: UserType[];
-}
-
-export interface ScaffoldResult {
-  toolId: string;
-  dir: string;
-  files: string[];
+  snippet?: string | null;
 }
 
 export type PreferenceMap = Record<string, string>;
 
 // ---------------------------------------------------------------------------
-// Organização do catálogo (Fase 4)
+// Organização do catálogo
 // ---------------------------------------------------------------------------
-
-export type ToolStatus = 'idea' | 'development' | 'ready' | 'archived';
 
 export interface Collection {
   id: string;
@@ -320,6 +295,7 @@ export const api = {
     return invoke<string>('ping');
   },
 
+  // Catálogo
   listTools(): Promise<ToolSnapshot> {
     return invoke<ToolSnapshot>('list_tools');
   },
@@ -332,12 +308,33 @@ export const api = {
     return invoke<ToolDoc>('read_tool_doc', { toolId });
   },
 
-  startRun(request: RunRequest): Promise<StartRunOutcome> {
-    return invoke<StartRunOutcome>('start_run', { request });
+  pickFolder(): Promise<string | null> {
+    return invoke<string | null>('pick_folder');
   },
 
-  confirmAndStartRun(request: RunRequest): Promise<RunRecord> {
-    return invoke<RunRecord>('confirm_and_start_run', { request });
+  inspectFolder(path: string): Promise<FolderInspection> {
+    return invoke<FolderInspection>('inspect_folder', { path });
+  },
+
+  addTool(input: AddToolInput): Promise<Tool> {
+    return invoke<Tool>('add_tool', { input });
+  },
+
+  updateToolCard(toolId: string, card: ToolCard): Promise<Tool> {
+    return invoke<Tool>('update_tool_card', { toolId, card });
+  },
+
+  removeTool(toolId: string): Promise<void> {
+    return invoke<void>('remove_tool', { toolId });
+  },
+
+  // Ações e execução
+  openToolAction(toolId: string): Promise<void> {
+    return invoke<void>('open_tool_action', { toolId });
+  },
+
+  runToolAction(request: RunActionRequest): Promise<RunRecord> {
+    return invoke<RunRecord>('run_tool_action', { request });
   },
 
   stopRun(runId: string): Promise<RunRecord> {
@@ -352,33 +349,38 @@ export const api = {
     return invoke<RunRecord | null>('get_latest_run', { toolId });
   },
 
+  // Integrações MCP e Skill
   listActivations(toolId: string): Promise<ActivationStatus[]> {
     return invoke<ActivationStatus[]>('list_activations', { toolId });
   },
 
-  setActivation(
-    toolId: string,
-    agent: AgentId,
-    kind: IntegrationKind,
-    enabled: boolean,
-  ): Promise<ActivationStatus> {
-    return invoke<ActivationStatus>('set_activation', { toolId, agent, kind, enabled });
+  applyMcpConfig(toolId: string, agent: AgentId): Promise<ActivationStatus> {
+    return invoke<ActivationStatus>('apply_mcp_config', { toolId, agent });
   },
 
-  scaffoldTool(spec: ScaffoldSpec): Promise<ScaffoldResult> {
-    return invoke<ScaffoldResult>('scaffold_tool', { spec });
+  removeMcpConfig(toolId: string, agent: AgentId): Promise<ActivationStatus> {
+    return invoke<ActivationStatus>('remove_mcp_config', { toolId, agent });
   },
 
+  installSkill(toolId: string, agent: AgentId): Promise<ActivationStatus> {
+    return invoke<ActivationStatus>('install_skill', { toolId, agent });
+  },
+
+  copySkill(toolId: string, targetDir: string): Promise<string> {
+    return invoke<string>('copy_skill', { toolId, targetDir });
+  },
+
+  removeSkill(toolId: string, agent: AgentId): Promise<ActivationStatus> {
+    return invoke<ActivationStatus>('remove_skill', { toolId, agent });
+  },
+
+  // Organização, busca, atalhos e preferências
   getPreferences(): Promise<PreferenceMap> {
     return invoke<PreferenceMap>('get_preferences');
   },
 
   setPreference(key: string, value: string): Promise<void> {
     return invoke<void>('set_preference', { key, value });
-  },
-
-  getAppUrl(toolId: string): Promise<string> {
-    return invoke<string>('get_app_url', { toolId });
   },
 
   getOrganization(): Promise<OrganizationView> {
@@ -470,7 +472,7 @@ export const events = {
     return listen<RunRecord>('run://status', (event) => handler(event.payload));
   },
 
-  /** Registra os três listeners de uma vez e devolve uma função para removê-los. */
+  /** Registra os listeners de uma vez e devolve uma função para removê-los. */
   async subscribe(handlers: CoreEventHandlers): Promise<() => void> {
     const unlisteners: UnlistenFn[] = [];
     if (handlers.onWorkspaceChanged) {

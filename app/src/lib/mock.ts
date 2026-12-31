@@ -1,159 +1,161 @@
 import type {
+  ActionKind,
   ActivationStatus,
+  AddToolInput,
   AgentId,
-  ArgsInput,
   Collection,
   CollectionInput,
   CoreEventHandlers,
+  FolderInspection,
   IntegrationKind,
   LogEntry,
-  Manifest,
   OrganizationView,
   PendingItem,
   RecentTool,
+  RunActionRequest,
   RunRecord,
-  ScaffoldResult,
-  ScaffoldSpec,
   SearchHit,
   Tool,
+  ToolCard,
   ToolDoc,
   ToolOrgPatch,
   ToolOrganizationView,
   ToolPageInput,
   ToolSnapshot,
+  ToolSource,
   ToolStatus,
 } from './api';
 import { api as realApi } from './api';
 
-const manifest = (
-  partial: Pick<Manifest, 'id' | 'name' | 'description' | 'category' | 'users' | 'commands' | 'interfaces'> &
-    Partial<Manifest>,
-): Manifest => ({
-  schemaVersion: 1,
-  version: '0.1.0',
-  requirements: [],
-  permissions: [],
-  ...partial,
-});
+function clone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function buildTool(
+  card: ToolCard,
+  dir: string,
+  source: ToolSource = 'workspace',
+  pathExists = true,
+): Tool {
+  const normalizedCard: ToolCard = clone({
+    schemaVersion: 2,
+    ...card,
+  });
+  return {
+    id: card.id,
+    name: card.name,
+    type: card.type,
+    description: card.description ?? '',
+    version: card.version ?? '',
+    status: card.status ?? 'development',
+    category: card.category ?? '',
+    tags: card.tags ? [...card.tags] : [],
+    users: card.users ? [...card.users] : [],
+    link: card.link ?? null,
+    notes: card.notes ?? '',
+    actions: card.actions ? clone(card.actions) : {},
+    card: normalizedCard,
+    dir,
+    source,
+    pathExists,
+    warnings: [],
+  };
+}
 
 const examples: Tool[] = [
-  {
-    id: 'exemplo-cli',
-    name: 'Exemplo CLI',
-    description: 'Saudação por linha de comando com argumentos e opções.',
-    version: '0.1.0',
-    category: 'exemplos',
-    users: ['human', 'agent'],
-    requirements: ['Python 3.11+'],
-    commands: { windows: { run: ['python', 'main.py'], cwd: '.' }, linux: { run: ['python3', 'main.py'], cwd: '.' } },
-    permissions: [],
-    interfaces: {
-      cli: {
-        args: [
-          { name: 'nome', flag: '--nome', kind: 'string', required: false, default: 'mundo', description: 'Nome a cumprimentar.' },
-          { name: 'maiusculas', flag: '--maiusculas', kind: 'boolean', required: false, default: false, description: 'Exibe a saudação em maiúsculas.' },
-          { name: 'vezes', flag: '--vezes', kind: 'string', required: false, description: 'Quantas vezes repetir.' },
-        ],
-      },
-    },
-    manifest: manifest({
+  buildTool(
+    {
       id: 'exemplo-cli',
       name: 'Exemplo CLI',
-      description: 'Saudação por linha de comando com argumentos e opções.',
+      type: 'cli',
+      description: 'Saudação por linha de comando em Python.',
+      version: '0.1.0',
+      status: 'ready',
       category: 'exemplos',
+      tags: ['python', 'cli'],
       users: ['human', 'agent'],
-      commands: { windows: { run: ['python', 'main.py'], cwd: '.' }, linux: { run: ['python3', 'main.py'], cwd: '.' } },
-      interfaces: {
-        cli: {
-          args: [
-            { name: 'nome', flag: '--nome', kind: 'string', required: false, default: 'mundo', description: 'Nome a cumprimentar.' },
-            { name: 'maiusculas', flag: '--maiusculas', kind: 'boolean', required: false, default: false, description: 'Exibe a saudação em maiúsculas.' },
-            { name: 'vezes', flag: '--vezes', kind: 'string', required: false, description: 'Quantas vezes repetir.' },
-          ],
+      notes: 'Requer Python 3.11+. Aceita `--nome`, `--maiusculas` e `--vezes`.',
+      actions: {
+        run: {
+          label: 'Rodar saudação',
+          command: ['python', 'main.py', '--nome', 'mundo'],
+          cwd: '.',
         },
       },
-    }),
-    dir: 'tools/exemplo-cli',
-    fingerprint: 'f2c46a84d7a7c97f',
-    warnings: [],
-  },
-  {
-    id: 'exemplo-app',
-    name: 'Exemplo App',
-    description: 'Checklist interativo exibido dentro do JysNexus.',
-    version: '0.1.0',
-    category: 'exemplos',
-    users: ['human'],
-    requirements: [],
-    commands: {},
-    permissions: [],
-    interfaces: { app: { entry: 'ui/index.html', title: 'Checklist de exemplo' } },
-    manifest: manifest({
+    },
+    'tools/exemplo-cli',
+    'workspace',
+  ),
+  buildTool(
+    {
       id: 'exemplo-app',
       name: 'Exemplo App',
-      description: 'Checklist interativo exibido dentro do JysNexus.',
+      type: 'app',
+      description: 'Checklist interativo em HTML aberto no navegador padrão.',
+      version: '0.1.0',
+      status: 'ready',
       category: 'exemplos',
+      tags: ['html', 'checklist'],
       users: ['human'],
-      commands: {},
-      interfaces: { app: { entry: 'ui/index.html', title: 'Checklist de exemplo' } },
-    }),
-    dir: 'tools/exemplo-app',
-    fingerprint: 'f8f9c6b7de4a22',
-    warnings: [],
-  },
-  {
-    id: 'exemplo-mcp',
-    name: 'Exemplo MCP',
-    description: 'Servidor MCP stdio mínimo em Python puro.',
-    version: '0.1.0',
-    category: 'exemplos',
-    users: ['agent'],
-    requirements: ['Python 3.11+'],
-    commands: { windows: { mcp: ['python', 'server.py'], cwd: '.' }, linux: { mcp: ['python3', 'server.py'], cwd: '.' } },
-    permissions: [],
-    interfaces: { mcp: { transport: 'stdio' } },
-    manifest: manifest({
+      actions: {
+        open: {
+          label: 'Abrir checklist',
+          path: 'ui/index.html',
+        },
+      },
+    },
+    'tools/exemplo-app',
+    'workspace',
+  ),
+  buildTool(
+    {
       id: 'exemplo-mcp',
       name: 'Exemplo MCP',
+      type: 'mcp',
       description: 'Servidor MCP stdio mínimo em Python puro.',
+      version: '0.1.0',
+      status: 'ready',
       category: 'exemplos',
+      tags: ['python', 'mcp'],
       users: ['agent'],
-      requirements: ['Python 3.11+'],
-      commands: { windows: { mcp: ['python', 'server.py'], cwd: '.' }, linux: { mcp: ['python3', 'server.py'], cwd: '.' } },
-      interfaces: { mcp: { transport: 'stdio' } },
-    }),
-    dir: 'tools/exemplo-mcp',
-    fingerprint: 'b660f8bc0b4b8c1d',
-    warnings: [],
-  },
-  {
-    id: 'exemplo-skill',
-    name: 'Exemplo Skill',
-    description: 'Orientações para inspecionar e resumir uma pasta de projeto.',
-    version: '0.1.0',
-    category: 'exemplos',
-    users: ['agent'],
-    requirements: [],
-    commands: {},
-    permissions: ['filesystem:read'],
-    interfaces: { skill: { entry: 'SKILL.md' } },
-    manifest: manifest({
+      actions: {
+        mcp: {
+          serverName: 'exemplo-mcp',
+          instructions: 'Servidor MCP stdio em Python padrão (eco e soma).',
+          config: {
+            command: 'python',
+            args: ['server.py'],
+          },
+        },
+      },
+    },
+    'tools/exemplo-mcp',
+    'workspace',
+  ),
+  buildTool(
+    {
       id: 'exemplo-skill',
       name: 'Exemplo Skill',
+      type: 'skill',
       description: 'Orientações para inspecionar e resumir uma pasta de projeto.',
+      version: '0.1.0',
+      status: 'ready',
       category: 'exemplos',
+      tags: ['skill', 'documentacao'],
       users: ['agent'],
-      permissions: ['filesystem:read'],
-      commands: {},
-      interfaces: { skill: { entry: 'SKILL.md' } },
-    }),
-    dir: 'tools/exemplo-skill',
-    fingerprint: '6a5dbb084324be34',
-    warnings: [],
-  },
+      actions: {
+        skill: {
+          entry: 'SKILL.md',
+          instructions: 'Instale como link ou copie para a pasta de skills do OpenCode ou Copilot.',
+        },
+      },
+    },
+    'tools/exemplo-skill',
+    'workspace',
+  ),
 ];
 
-let tools = [...examples];
+let tools = examples.map((tool) => clone(tool));
 let runSeq = 0;
 let logSeq = 0;
 const handlers = new Set<CoreEventHandlers>();
@@ -164,10 +166,10 @@ const preferences: Record<string, string> = {};
 let mockRunTimer: ReturnType<typeof setTimeout> | undefined;
 
 type MockOrgEntry = {
-  status: ToolStatus;
+  status?: ToolStatus;
   favorite: boolean;
   collections: string[];
-  tags: string[];
+  tags?: string[];
   purpose: string;
   howTo: string;
   examples: string;
@@ -180,10 +182,8 @@ const orgEntries = new Map<string, MockOrgEntry>();
 let recentTools: RecentTool[] = [];
 
 const emptyOrgEntry = (): MockOrgEntry => ({
-  status: 'development',
   favorite: false,
   collections: [],
-  tags: [],
   purpose: '',
   howTo: '',
   examples: '',
@@ -202,7 +202,7 @@ const orgEntry = (toolId: string): MockOrgEntry => {
 };
 
 function organizationView(): OrganizationView {
-  const validIds = new Set(tools.map((tool) => tool.id));
+  const toolMap = new Map(tools.map((tool) => [tool.id, tool]));
   const usedBy = new Map<string, string[]>();
   for (const [source, entry] of orgEntries) {
     for (const target of entry.uses) {
@@ -213,16 +213,17 @@ function organizationView(): OrganizationView {
   }
   const toView = (toolId: string): ToolOrganizationView => {
     const entry = orgEntries.get(toolId) ?? emptyOrgEntry();
+    const tool = toolMap.get(toolId);
     return {
       toolId,
-      status: entry.status,
+      status: entry.status ?? tool?.status ?? 'development',
       favorite: entry.favorite,
       collections: [...entry.collections],
-      tags: [...entry.tags],
+      tags: entry.tags !== undefined ? [...entry.tags] : [...(tool?.tags ?? [])],
       purpose: entry.purpose,
       howTo: entry.howTo,
       examples: entry.examples,
-      notes: entry.notes,
+      notes: entry.notes || tool?.notes || '',
       pending: entry.pending.map((item) => ({ ...item })),
       uses: [...entry.uses],
       usedBy: [...(usedBy.get(toolId) ?? [])].sort(),
@@ -230,7 +231,7 @@ function organizationView(): OrganizationView {
   };
   const viewTools: Record<string, ToolOrganizationView> = {};
   for (const tool of tools) viewTools[tool.id] = toView(tool.id);
-  const orphans = [...orgEntries.keys()].filter((id) => !validIds.has(id)).sort().map(toView);
+  const orphans = [...orgEntries.keys()].filter((id) => !toolMap.has(id)).sort().map(toView);
   return {
     collections: collections.map((collection) => ({ ...collection })),
     tools: viewTools,
@@ -257,7 +258,7 @@ function mockSnippet(text: string, needle: string): string | undefined {
 }
 
 const snapshot = (): ToolSnapshot => ({
-  tools: [...tools],
+  tools: tools.map((tool) => clone(tool)),
   issues: [
     {
       severity: 'warning',
@@ -284,6 +285,29 @@ function emitStatus(run: RunRecord): void {
   handlers.forEach((handler) => handler.onRunStatus?.(run));
 }
 
+function slugifyFolder(name: string): string {
+  const slug = name
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLocaleLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug.length >= 2 ? slug.slice(0, 64) : 'minha-ferramenta';
+}
+
+function resolveActionCommand(tool: Tool, action: ActionKind): { command: string[]; cwd: string } {
+  if (action === 'run' && tool.actions.run?.command?.length) {
+    return { command: tool.actions.run.command, cwd: tool.actions.run.cwd || tool.dir };
+  }
+  if (action === 'install' && tool.actions.install?.command?.length) {
+    return { command: tool.actions.install.command, cwd: tool.actions.install.cwd || tool.dir };
+  }
+  if (action === 'open' && tool.actions.open?.command?.length) {
+    return { command: tool.actions.open.command, cwd: tool.actions.open.cwd || tool.dir };
+  }
+  throw { code: 'missing_action', message: 'Ação executável não declarada na ficha.' };
+}
+
 const mockApi = {
   ...realApi,
   async ping() {
@@ -299,35 +323,103 @@ const mockApi = {
     const tool = tools.find((item) => item.id === toolId);
     if (!tool) throw new Error('Ferramenta não encontrada.');
     const content =
-      toolId === 'exemplo-skill'
+      tool.type === 'skill'
         ? '# Exemplo Skill\n\nLeia os arquivos relevantes e apresente um resumo conciso.'
-        : `# ${tool.name}\n\n${tool.description}\n\nEsta documentação é fornecida pelo ambiente de demonstração.`;
-    return { toolId, source: tool.interfaces.skill ? 'skill' : 'readme', content };
+        : `# ${tool.name}\n\n${tool.description || 'Sem descrição.'}\n\nEsta documentação é fornecida pelo ambiente de demonstração.`;
+    return { toolId, source: tool.type === 'skill' ? 'skill' : 'readme', content };
   },
-  async startRun(request: { toolId: string; args: ArgsInput }) {
-    const tool = tools.find((item) => item.id === request.toolId);
-    if (!tool) throw new Error('Ferramenta não encontrada.');
+  async pickFolder(): Promise<string | null> {
+    return 'C:/projetos/meu-script';
+  },
+  async inspectFolder(path: string): Promise<FolderInspection> {
+    const cleanPath = path.trim().replace(/[\\/]+$/, '');
+    const parts = cleanPath.split(/[\\/]/).filter(Boolean);
+    const folderName = parts[parts.length - 1] || 'ferramenta';
+    const hasManifest = /com-manifest|manifest|jys/i.test(cleanPath);
+    const hasSkillMd = /skill/i.test(cleanPath);
+    const id = slugifyFolder(folderName);
+    const name = folderName
+      .split(/[-_\s]+/)
+      .filter(Boolean)
+      .map((part) => part.charAt(0).toLocaleUpperCase() + part.slice(1))
+      .join(' ');
     return {
-      status: 'approvalRequired' as const,
-      approval: {
-        toolId: tool.id,
-        toolName: tool.name,
-        toolVersion: tool.version,
-        fingerprint: tool.fingerprint,
-        command: { program: 'python', args: ['main.py'], cwd: tool.dir },
-        permissions: tool.permissions,
-        interfaces: Object.keys(tool.interfaces) as Array<'app' | 'cli' | 'mcp' | 'skill'>,
+      path: cleanPath,
+      folderName,
+      exists: Boolean(cleanPath),
+      hasManifest,
+      manifestError: null,
+      hasReadme: !hasSkillMd,
+      hasSkillMd,
+      suggestedCard: {
+        schemaVersion: 2,
+        id,
+        name: name || 'Nova ferramenta',
+        type: hasSkillMd ? 'skill' : hasManifest ? 'cli' : 'other',
+        description: hasManifest
+          ? 'Carregada automaticamente do jys.json encontrado na pasta.'
+          : hasSkillMd
+            ? 'Skill detectada a partir do SKILL.md na pasta.'
+            : 'Resumo extraído do README.md da pasta.',
+        status: 'development',
+        users: hasSkillMd ? ['agent'] : ['human'],
+        actions: hasManifest
+          ? { run: { label: 'Executar', command: ['python', 'main.py'], cwd: '.' } }
+          : undefined,
       },
     };
   },
-  async confirmAndStartRun(request: { toolId: string; args: ArgsInput }) {
+  async addTool(input: AddToolInput): Promise<Tool> {
+    const id = input.card.id.trim();
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || id.length < 2) {
+      throw { code: 'schema_error', message: 'Id inválido: use kebab-case (2–64 caracteres).' };
+    }
+    if (tools.some((tool) => tool.id === id)) {
+      throw { code: 'duplicate_id', message: 'Já existe uma ferramenta com esse id no catálogo.' };
+    }
+    const source: ToolSource = input.useInternalManifest ? 'internal' : 'external';
+    const created = buildTool({ ...input.card, id }, input.path.trim(), source, true);
+    tools = [...tools, created];
+    emitWorkspace();
+    emitOrganization();
+    return clone(created);
+  },
+  async updateToolCard(toolId: string, card: ToolCard): Promise<Tool> {
+    const index = tools.findIndex((item) => item.id === toolId);
+    if (index < 0) throw { code: 'not_found', message: 'Ferramenta não encontrada.' };
+    const existing = tools[index];
+    const updated = buildTool({ ...card, id: toolId }, existing.dir, existing.source, existing.pathExists);
+    tools = tools.map((item, idx) => (idx === index ? updated : item));
+    emitWorkspace();
+    emitOrganization();
+    return clone(updated);
+  },
+  async removeTool(toolId: string): Promise<void> {
+    if (!tools.some((item) => item.id === toolId)) {
+      throw { code: 'not_found', message: 'Ferramenta não encontrada.' };
+    }
+    tools = tools.filter((item) => item.id !== toolId);
+    recentTools = recentTools.filter((item) => item.toolId !== toolId);
+    emitWorkspace();
+    emitOrganization();
+  },
+  async openToolAction(toolId: string): Promise<void> {
+    const tool = tools.find((item) => item.id === toolId);
+    if (!tool) throw { code: 'not_found', message: 'Ferramenta não encontrada.' };
+    if (!tool.actions.open?.path) {
+      throw { code: 'missing_action', message: 'Esta ferramenta não declara caminho para abrir.' };
+    }
+  },
+  async runToolAction(request: RunActionRequest): Promise<RunRecord> {
     const tool = tools.find((item) => item.id === request.toolId);
-    if (!tool) throw new Error('Ferramenta não encontrada.');
+    if (!tool) throw { code: 'not_found', message: 'Ferramenta não encontrada.' };
+    const resolved = resolveActionCommand(tool, request.action);
+    const [program, ...args] = resolved.command;
     const run: RunRecord = {
       id: `mock-run-${++runSeq}`,
       toolId: tool.id,
-      toolVersion: tool.version,
-      command: { program: 'python', args: ['main.py'], cwd: tool.dir },
+      action: request.action,
+      command: { program, args, cwd: resolved.cwd },
       status: 'running',
       exitCode: null,
       startedAt: new Date().toISOString(),
@@ -336,17 +428,17 @@ const mockApi = {
     runs.set(run.id, run);
     logs.set(run.id, []);
     emitStatus(run);
-    const entry = makeLog(run.id, 'system', `Execução iniciada para ${tool.name}.`);
+    const entry = makeLog(run.id, 'system', `Execução iniciada (${request.action}) para ${tool.name}.`);
     logs.get(run.id)?.push(entry);
     handlers.forEach((handler) => handler.onRunLog?.(entry));
     mockRunTimer = setTimeout(() => {
-      const next = makeLog(run.id, 'stdout', `Olá, ${String(request.args.nome ?? 'mundo')}!`);
+      const next = makeLog(run.id, 'stdout', `Olá, mundo! (${program} ${args.join(' ')})`);
       logs.get(run.id)?.push(next);
       handlers.forEach((handler) => handler.onRunLog?.(next));
       const ended: RunRecord = { ...run, status: 'exited', exitCode: 0, endedAt: new Date().toISOString() };
       runs.set(run.id, ended);
       emitStatus(ended);
-    }, 120);
+    }, 80);
     return run;
   },
   async stopRun(runId: string) {
@@ -364,7 +456,15 @@ const mockApi = {
   async getLatestRun(toolId: string) {
     return [...runs.values()].reverse().find((run) => run.toolId === toolId) ?? null;
   },
-  async listActivations(toolId: string) {
+  async listActivations(toolId: string): Promise<ActivationStatus[]> {
+    const tool = tools.find((item) => item.id === toolId);
+    const hasMcp = Boolean(tool?.actions.mcp?.config);
+    const hasSkill = Boolean(tool?.actions.skill || tool?.type === 'skill');
+    const serverName = tool?.actions.mcp?.serverName || toolId;
+    const snippet = tool?.actions.mcp?.config
+      ? JSON.stringify({ [serverName]: tool.actions.mcp.config }, null, 2)
+      : null;
+
     return (['opencode', 'copilot'] as AgentId[]).flatMap((agent) =>
       (['mcp', 'skill'] as IntegrationKind[]).map(
         (kind) =>
@@ -372,7 +472,7 @@ const mockApi = {
             agent,
             kind,
             state: 'inactive' as const,
-            interfaceAvailable: Boolean(tools.find((item) => item.id === toolId)?.interfaces[kind]),
+            available: kind === 'mcp' ? hasMcp : hasSkill,
             targetPath:
               kind === 'mcp'
                 ? agent === 'opencode'
@@ -381,75 +481,74 @@ const mockApi = {
                 : agent === 'opencode'
                   ? `.opencode/skills/${toolId}`
                   : `.github/skills/${toolId}`,
-            entryKey: kind === 'mcp' ? `jysnexus-${toolId}` : toolId,
+            entryKey: kind === 'mcp' ? serverName : toolId,
+            snippet: kind === 'mcp' ? snippet : null,
           },
       ),
     );
   },
-  async setActivation(toolId: string, agent: AgentId, kind: IntegrationKind, enabled: boolean) {
-    const current = (await mockApi.listActivations(toolId)).find((item) => item.agent === agent && item.kind === kind);
-    if (!current?.interfaceAvailable) throw new Error('Esta interface não está disponível para ativação.');
+  async applyMcpConfig(toolId: string, agent: AgentId): Promise<ActivationStatus> {
+    const current = (await mockApi.listActivations(toolId)).find(
+      (item) => item.agent === agent && item.kind === 'mcp',
+    );
+    if (!current?.available) throw { code: 'missing_action', message: 'Configuração MCP indisponível nesta ficha.' };
     const next: ActivationStatus = {
       ...current,
-      state: enabled ? 'active' : 'inactive',
-      message: enabled ? 'Integração ativada no ambiente de demonstração.' : 'Integração desativada.',
+      state: 'active',
+      message: 'Configuração MCP aplicada com merge seguro.',
     };
-    activations.set(`${toolId}:${agent}:${kind}`, next);
+    activations.set(`${toolId}:${agent}:mcp`, next);
     return next;
   },
-  async scaffoldTool(spec: ScaffoldSpec): Promise<ScaffoldResult> {
-    if (tools.some((tool) => tool.id === spec.id)) throw { code: 'already_exists', message: 'Já existe uma ferramenta com esse id.' };
-    const interfaces: Tool['interfaces'] =
-      spec.template === 'cli-python'
-        ? { cli: { args: [] } }
-        : spec.template === 'mcp-python'
-          ? { mcp: { transport: 'stdio' } }
-          : spec.template === 'skill'
-            ? { skill: { entry: 'SKILL.md' } }
-            : { app: { entry: 'ui/index.html', title: spec.name } };
-    const toolManifest = manifest({
-      id: spec.id,
-      name: spec.name,
-      description: spec.description,
-      category: spec.category,
-      users: spec.users,
-      commands:
-        spec.template === 'cli-python'
-          ? { windows: { run: ['python', 'main.py'] }, linux: { run: ['python3', 'main.py'] } }
-          : spec.template === 'mcp-python'
-            ? { windows: { mcp: ['python', 'server.py'] }, linux: { mcp: ['python3', 'server.py'] } }
-            : {},
-      interfaces,
-    });
-    const tool: Tool = {
-      id: spec.id,
-      name: spec.name,
-      description: spec.description,
-      version: '0.1.0',
-      category: spec.category,
-      users: spec.users,
-      requirements: [],
-      commands: toolManifest.commands,
-      permissions: [],
-      interfaces,
-      manifest: toolManifest,
-      dir: `tools/${spec.id}`,
-      fingerprint: 'mock-scaffold',
-      warnings: [],
+  async removeMcpConfig(toolId: string, agent: AgentId): Promise<ActivationStatus> {
+    const current = (await mockApi.listActivations(toolId)).find(
+      (item) => item.agent === agent && item.kind === 'mcp',
+    );
+    if (!current) throw new Error('Integração MCP não encontrada.');
+    const next: ActivationStatus = {
+      ...current,
+      state: 'inactive',
+      message: 'Configuração MCP removida.',
     };
-    tools = [...tools, tool];
-    emitWorkspace();
-    return { toolId: tool.id, dir: tool.dir, files: ['jys.json', 'README.md'] };
+    activations.set(`${toolId}:${agent}:mcp`, next);
+    return next;
+  },
+  async installSkill(toolId: string, agent: AgentId): Promise<ActivationStatus> {
+    const current = (await mockApi.listActivations(toolId)).find(
+      (item) => item.agent === agent && item.kind === 'skill',
+    );
+    if (!current?.available) throw { code: 'missing_action', message: 'Skill indisponível para instalação.' };
+    const next: ActivationStatus = {
+      ...current,
+      state: 'active',
+      message: 'Skill instalada por link.',
+    };
+    activations.set(`${toolId}:${agent}:skill`, next);
+    return next;
+  },
+  async copySkill(toolId: string, targetDir: string): Promise<string> {
+    if (!tools.some((item) => item.id === toolId)) throw { code: 'not_found', message: 'Ferramenta não encontrada.' };
+    if (!targetDir.trim()) throw { code: 'invalid_path', message: 'Informe a pasta de destino.' };
+    return `${targetDir.replace(/[\\/]+$/, '')}/${toolId}`;
+  },
+  async removeSkill(toolId: string, agent: AgentId): Promise<ActivationStatus> {
+    const current = (await mockApi.listActivations(toolId)).find(
+      (item) => item.agent === agent && item.kind === 'skill',
+    );
+    if (!current) throw new Error('Integração de skill não encontrada.');
+    const next: ActivationStatus = {
+      ...current,
+      state: 'inactive',
+      message: 'Skill removida.',
+    };
+    activations.set(`${toolId}:${agent}:skill`, next);
+    return next;
   },
   async getPreferences() {
     return { ...preferences };
   },
   async setPreference(key: string, value: string) {
     preferences[key] = value;
-  },
-  async getAppUrl(toolId: string) {
-    if (!tools.some((tool) => tool.id === toolId)) throw new Error('URL da interface indisponível.');
-    return `jys-app://localhost/${toolId}/ui/index.html`;
   },
   async getOrganization() {
     return organizationView();
@@ -505,7 +604,7 @@ const mockApi = {
     if (!tools.some((tool) => tool.id === toolId)) throw new Error('Ferramenta não encontrada.');
     if (uses.includes(toolId)) throw new Error('Uma ferramenta não pode usar a si mesma.');
     for (const target of uses) {
-      if (!/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(target)) throw new Error(`Id inválido: ${target}`);
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(target)) throw new Error(`Id inválido: ${target}`);
     }
     orgEntry(toolId).uses = [...new Set(uses)];
     const view = organizationView();
@@ -604,13 +703,17 @@ const mockApi = {
       const consider = (score: number, hit: Omit<SearchHit, 'toolId' | 'score'>) => {
         if (!best || score > best.score) best = { toolId: tool.id, score, ...hit };
       };
-      const meta = mockNormalize([tool.id, tool.name, tool.description, tool.category, ...Object.keys(tool.interfaces)].join(' '));
+      const meta = mockNormalize(
+        [tool.id, tool.name, tool.type, tool.description, tool.category, tool.link ?? '', tool.notes].join(' '),
+      );
       if (meta.includes(needle)) {
         const strong = mockNormalize(tool.name).includes(needle) || tool.id.includes(needle);
-        consider(strong ? 60 : 15, { origin: 'metadata', field: 'metadados', snippet: tool.description });
+        consider(strong ? 60 : 15, { origin: 'metadata', field: 'metadados', snippet: tool.description || tool.notes || null });
       }
       for (const tag of entry?.tags ?? []) {
-        if (mockNormalize(tag).includes(needle)) consider(mockNormalize(tag) === needle ? 90 : 55, { origin: 'tag', field: `tag: ${tag}`, snippet: null });
+        if (mockNormalize(tag).includes(needle)) {
+          consider(mockNormalize(tag) === needle ? 90 : 55, { origin: 'tag', field: `tag: ${tag}`, snippet: null });
+        }
       }
       const pageFields: Array<[string, string]> = [
         ['Para que serve', entry?.purpose ?? ''],
@@ -619,7 +722,9 @@ const mockApi = {
         ['Anotações', entry?.notes ?? ''],
       ];
       for (const [field, value] of pageFields) {
-        if (value && mockNormalize(value).includes(needle)) consider(25, { origin: 'page', field, snippet: mockSnippet(value, needle) ?? null });
+        if (value && mockNormalize(value).includes(needle)) {
+          consider(25, { origin: 'page', field, snippet: mockSnippet(value, needle) ?? null });
+        }
       }
       if ((entry?.pending ?? []).some((item) => mockNormalize(item.text).includes(needle))) {
         const item = entry!.pending.find((pending) => mockNormalize(pending.text).includes(needle))!;
@@ -677,7 +782,7 @@ export { mockApi, mockEvents };
 
 export function resetMock(): void {
   if (mockRunTimer) clearTimeout(mockRunTimer);
-  tools = [...examples];
+  tools = examples.map((tool) => clone(tool));
   runSeq = 0;
   logSeq = 0;
   handlers.clear();

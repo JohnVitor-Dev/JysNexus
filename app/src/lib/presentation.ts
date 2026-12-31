@@ -1,11 +1,22 @@
-import type { InterfaceKind, Tool, ToolIssue } from './api';
+import type { Tool, ToolIssue, ToolStatus, ToolType } from './api';
 
-export const interfaceLabels: Record<InterfaceKind, string> = {
+export const toolTypeLabels: Record<ToolType, string> = {
   app: 'App',
   cli: 'CLI',
   mcp: 'MCP',
   skill: 'Skill',
+  other: 'Outro',
 };
+
+export const toolStatusLabels: Record<ToolStatus, string> = {
+  idea: 'Ideia',
+  development: 'Em desenvolvimento',
+  ready: 'Pronta',
+  archived: 'Arquivada',
+};
+
+export const toolTypeValues: ToolType[] = ['app', 'cli', 'mcp', 'skill', 'other'];
+export const toolStatusValues: ToolStatus[] = ['idea', 'development', 'ready', 'archived'];
 
 export function issueLocation(issue: ToolIssue): string {
   return [issue.path, issue.jsonPath].filter(Boolean).join(' · ') || 'Localização não informada';
@@ -15,14 +26,60 @@ export function searchableToolText(tool: Tool): string {
   return [
     tool.id,
     tool.name,
+    tool.type,
+    toolTypeLabels[tool.type],
     tool.description,
     tool.category,
-    ...Object.keys(tool.interfaces),
+    tool.link ?? '',
+    tool.notes,
+    ...tool.tags,
   ]
     .join(' ')
     .normalize('NFD')
     .replace(/\p{Diacritic}/gu, '')
     .toLocaleLowerCase();
+}
+
+export function formatArgv(command: string[]): string {
+  return command
+    .map((part) => (/\s/.test(part) ? JSON.stringify(part) : part))
+    .join(' ');
+}
+
+export function parseCommandInput(raw: string): string[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed) && parsed.every((item) => typeof item === 'string')) {
+        return parsed.map((item) => item.trim()).filter(Boolean);
+      }
+    } catch {
+      // Fallback para separação por espaço/aspas
+    }
+  }
+  const tokens: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      else current += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (current) {
+        tokens.push(current);
+        current = '';
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current) tokens.push(current);
+  return tokens;
 }
 
 export function trapFocus(event: KeyboardEvent, dialog: HTMLElement | null): void {

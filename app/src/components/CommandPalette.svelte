@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { ArrowUpRight, RotateCw, Search, Wrench } from 'lucide-svelte';
   import type { OrganizationView, SearchHit, Tool } from '../lib/api';
-  import { searchableToolText, trapFocus } from '../lib/presentation';
+  import { searchableToolText, toolTypeLabels, trapFocus } from '../lib/presentation';
 
   type Action = { id: string; title: string; detail: string; run: () => void; icon: 'rescan' | 'new' | 'problems' };
   let {
@@ -29,7 +29,7 @@
   let requestSeq = 0;
   let input: HTMLInputElement;
   const normalized = (value: string) => value.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase().trim();
-  const archived = (tool: Tool) => organization?.tools[tool.id]?.status === 'archived';
+  const archived = (tool: Tool) => (organization?.tools[tool.id]?.status ?? tool.status) === 'archived';
 
   let localTools = $derived(
     tools
@@ -163,7 +163,7 @@
           {#if result.hit}
             <span class="result-kind" data-origin={result.hit.origin}>{originLabel(result.hit)}</span>
           {:else}
-            <span class="result-kind">{result.tool.category}</span>
+            <span class="result-kind">{result.tool.category || toolTypeLabels[result.tool.type]}</span>
           {/if}
           <ArrowUpRight size={14} aria-hidden="true" />
         </button>
