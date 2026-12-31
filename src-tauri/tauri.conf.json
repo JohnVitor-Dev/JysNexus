@@ -1,0 +1,48 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "JysNexus",
+  "version": "0.1.0",
+  "identifier": "com.jysnexus.app",
+  "build": {
+    "beforeDevCommand": {
+      "script": "npm run dev --workspace app",
+      "cwd": ".."
+    },
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": {
+      "script": "npm run build --workspace app",
+      "cwd": ".."
+    },
+    "frontendDist": "../app/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "JysNexus",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 960,
+        "minHeight": 620,
+        "resizable": true,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: blob: asset: http://asset.localhost; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self' data:; connect-src ipc: http://ipc.localhost; frame-src 'self' http://jys-app.localhost jys-app:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "shortDescription": "Ferramentas para humanos e agentes de IA em um só lugar",
+    "longDescription": "JysNexus reúne ferramentas independentes em um catálogo local, com execução controlada, documentação, logs e integração com agentes de IA."
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "exemplo-app",
+  "name": "Exemplo App",
+  "description": "Checklist interativo que demonstra uma tela própria exibida dentro do JysNexus.",
+  "version": "0.1.0",
+  "category": "exemplos",
+  "users": ["human"],
+  "requirements": [],
+  "commands": {},
+  "permissions": [],
+  "interfaces": {
+    "app": {
+      "entry": "ui/index.html",
+      "title": "Checklist de exemplo"
+    }
+  }
+}

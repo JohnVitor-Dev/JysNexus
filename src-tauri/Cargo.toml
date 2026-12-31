@@ -1,0 +1,29 @@
+[package]
+name = "jysnexus-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Aplicativo desktop JysNexus (Tauri 2)."
+
+[lib]
+name = "jysnexus_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "jysnexus-app"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+jysnexus-core = { path = "../crates/core" }
+
+[features]
+# Usado pelo build de produção (Tauri CLI ativa esta feature).
+custom-protocol = ["tauri/custom-protocol"]
