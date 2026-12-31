@@ -477,4 +477,38 @@
   .muted { color: var(--color-text-muted); font-size: 11px; }
   .inline-error { padding: 11px 13px; border: 1px solid rgba(248,113,113,.25); border-radius: var(--radius-md); background: var(--color-danger-soft); color: var(--color-danger); font-size: 11px; }
   @media (max-width: 700px) { .meta-grid { grid-template-columns: 1fr; } .section-head { align-items: flex-start; flex-direction: column; } }
+  .org-panel { gap: 18px; }
+  .org-section { padding: clamp(16px, 2.5vw, 24px); border-color: rgba(58,64,84,.84); border-radius: 14px; background: linear-gradient(145deg, rgba(23,26,34,.94), rgba(19,22,32,.92)); }
+  .section-head { margin-bottom: 18px; }
+  h3 { font-size: 16px; letter-spacing: -.015em; }
+  h4 { margin-bottom: 9px; color: var(--color-text); font-size: 10px; letter-spacing: .1em; }
+  .meta-grid { gap: 15px 18px; }
+  .field { gap: 7px; font-size: 12px; }
+  .field select, .field input[type='text'], .field textarea, .relation-add select { min-height: 39px; padding: 8px 10px; border-color: var(--color-border-strong); border-radius: 8px; background: rgba(15,17,23,.72); font-size: 12px; }
+  .field textarea { min-height: 82px; line-height: 1.6; }
+  .field select:focus, .field input[type='text']:focus, .field textarea:focus, .relation-add select:focus { border-color: var(--color-accent-hover); box-shadow: 0 0 0 3px rgba(139,92,246,.11); outline: none; }
+  .check-chip { min-height: 32px; padding: 5px 10px; background: rgba(15,17,23,.6); font-size: 12px; }
+  .check-chip:has(input:checked) { border-color: rgba(139,92,246,.42); background: var(--color-accent-soft); color: var(--color-text); }
+  .button { min-height: 36px; border-radius: 9px; font-size: 12px; }
+  .button.primary { box-shadow: 0 3px 12px rgba(139,92,246,.18); }
+  .page-form { gap: 15px; }
+  .page-view { gap: 11px; }
+  .page-block { padding: 16px 18px; border-color: rgba(58,64,84,.8); border-radius: 10px; background: rgba(15,17,23,.48); }
+  .org-markdown { font-size: 13px; line-height: 1.7; }
+  .org-markdown :global(p), .org-markdown :global(ul), .org-markdown :global(ol) { margin: 8px 0; }
+  .org-markdown :global(pre) { border: 1px solid rgba(58,64,84,.6); }
+  .pending-check { align-items: center; min-height: 30px; font-size: 12px; }
+  .pending-check input { width: 16px; height: 16px; }
+  .relation-block { padding-top: 16px; margin-top: 14px; }
+  .relation-list { gap: 8px; }
+  .relation-list li { min-height: 40px; padding: 6px 11px; border-color: rgba(58,64,84,.8); border-radius: 9px; background: rgba(15,17,23,.48); }
+  .relation-add { gap: 9px; }
+  .muted { font-size: 12px; line-height: 1.55; }
+  @media (max-width: 700px) {
+    .section-head { align-items: flex-start; flex-direction: column; }
+    .head-actions { width: 100%; }
+    .head-actions > button { flex: 1; }
+    .relation-add { align-items: stretch; flex-direction: column; }
+    .relation-add .button { align-self: flex-start; }
+  }
 </style>
