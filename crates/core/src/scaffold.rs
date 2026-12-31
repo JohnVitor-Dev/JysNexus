@@ -207,6 +207,9 @@ fn render_files(spec: &ScaffoldSpec) -> Result<Vec<(String, String)>> {
 
 /// Substitui placeholders em uma única passagem (valores inseridos nunca são reprocessados).
 fn render_template(template: &str, replacements: &[(&str, String)]) -> String {
+    // Normaliza CRLF (checkout Windows) para que os arquivos gerados sejam sempre LF.
+    let normalized = template.replace("\r\n", "\n");
+    let template = normalized.as_str();
     let mut out = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(start) = rest.find("{{") {
