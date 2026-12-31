@@ -1838,12 +1838,15 @@ dependencies = [
 name = "jysnexus-app"
 version = "0.1.0"
 dependencies = [
+ "junction",
  "jysnexus-core",
+ "percent-encoding",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-opener",
+ "tempfile",
  "tokio",
 ]
 
