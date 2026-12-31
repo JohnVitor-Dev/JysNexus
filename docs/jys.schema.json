@@ -1,0 +1,272 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jysnexus.local/schema/jys.schema.json",
+  "title": "JysNexus tool manifest (jys.json) — schemaVersion 1",
+  "description": "Contrato do arquivo jys.json colocado na raiz de cada pasta em tools/. Regras cruzadas (id igual ao nome da pasta, ids únicos, flags únicas, default compatível com kind, caminhos existentes) são verificadas pelo validador do core.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id",
+    "name",
+    "description",
+    "version",
+    "category",
+    "users",
+    "requirements",
+    "commands",
+    "permissions",
+    "interfaces"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Versão do esquema do manifesto. Atualmente somente 1."
+    },
+    "id": {
+      "$ref": "#/$defs/id",
+      "description": "Identificador único em kebab-case. Deve ser igual ao nome da pasta da ferramenta em tools/."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80,
+      "description": "Nome de exibição da ferramenta."
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 280,
+      "description": "Descrição curta exibida nos cards e na busca."
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$",
+      "description": "Versão semântica (SemVer 2.0.0) da ferramenta."
+    },
+    "category": {
+      "$ref": "#/$defs/id",
+      "description": "Categoria em kebab-case (ex.: produtividade, automacao, exemplos). Usada para agrupamento e filtro opcional."
+    },
+    "users": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": ["human", "agent"]
+      },
+      "description": "Quem pode usar a ferramenta: human (humano), agent (agente de IA) ou ambos."
+    },
+    "requirements": {
+      "type": "array",
+      "maxItems": 20,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      },
+      "description": "Requisitos informativos para usar a ferramenta (ex.: \"Python 3.11+\", \"git\"). A v1 não instala nem bloqueia por requisitos."
+    },
+    "commands": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "windows": {
+          "$ref": "#/$defs/osCommands"
+        },
+        "linux": {
+          "$ref": "#/$defs/osCommands"
+        }
+      },
+      "description": "Comandos por sistema operacional. Pode ser vazio em ferramentas sem comando (ex.: skill pura ou app estático)."
+    },
+    "permissions": {
+      "type": "array",
+      "maxItems": 12,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "filesystem:read",
+          "filesystem:write",
+          "network",
+          "process:spawn",
+          "environment:read",
+          "clipboard"
+        ]
+      },
+      "description": "Permissões declaradas e exibidas no detalhe e na confirmação. Para telas app, network controla a CSP; para processos, a v1 é informativa (sem sandbox de SO)."
+    },
+    "interfaces": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/appInterface"
+        },
+        "cli": {
+          "$ref": "#/$defs/cliInterface"
+        },
+        "mcp": {
+          "$ref": "#/$defs/mcpInterface"
+        },
+        "skill": {
+          "$ref": "#/$defs/skillInterface"
+        }
+      },
+      "description": "Interfaces oferecidas pela ferramenta. Pelo menos uma é obrigatória."
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 48,
+      "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+    },
+    "filePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160,
+      "pattern": "^(?!.*(?:^|/)\\.\\.?(?:/|$))(?!.*//)(?!.*\\\\)(?!.*:)[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$",
+      "description": "Caminho relativo com /, sem drive, sem \\\\, sem segmentos . ou .., sem barra inicial."
+    },
+    "cwdPath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160,
+      "pattern": "^(?:\\.|(?!.*(?:^|/)\\.\\.?(?:/|$))(?!.*//)(?!.*\\\\)(?!.*:)[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)$",
+      "description": "Como filePath, mas também aceita \".\" para a raiz da ferramenta."
+    },
+    "argv": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1024
+      },
+      "description": "Executável e argumentos, passados diretamente sem shell."
+    },
+    "osCommands": {
+      "type": "object",
+      "additionalProperties": false,
+      "anyOf": [
+        { "required": ["run"] },
+        { "required": ["mcp"] }
+      ],
+      "properties": {
+        "run": {
+          "$ref": "#/$defs/argv",
+          "description": "Comando de execução da ferramenta e base para argumentos CLI."
+        },
+        "mcp": {
+          "$ref": "#/$defs/argv",
+          "description": "Comando opcional do servidor MCP stdio. Se ausente, usa run."
+        },
+        "cwd": {
+          "$ref": "#/$defs/cwdPath",
+          "description": "Diretório de trabalho relativo à pasta da ferramenta. Padrão: \".\"."
+        }
+      }
+    },
+    "argName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+    },
+    "argSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/argName",
+          "description": "Identificador do argumento (também usado como chave do formulário)."
+        },
+        "flag": {
+          "type": "string",
+          "pattern": "^--?[A-Za-z][A-Za-z0-9-]*$",
+          "description": "Flag opcional (ex.: --nome ou -n). Sem flag, o argumento é posicional, na ordem declarada."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["string", "boolean"],
+          "default": "string"
+        },
+        "required": {
+          "type": "boolean",
+          "default": false
+        },
+        "default": {
+          "type": ["string", "boolean"],
+          "description": "Valor padrão; precisa ser string para kind=string e boolean para kind=boolean. Não pode existir junto com required=true."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        }
+      }
+    },
+    "appInterface": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entry"],
+      "properties": {
+        "entry": {
+          "$ref": "#/$defs/filePath",
+          "description": "HTML autocontido (ou com recursos locais relativos) exibido em iframe sandbox."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        }
+      }
+    },
+    "cliInterface": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["args"],
+      "properties": {
+        "args": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/argSpec"
+          }
+        }
+      }
+    },
+    "mcpInterface": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["transport"],
+      "properties": {
+        "transport": {
+          "type": "string",
+          "const": "stdio"
+        }
+      }
+    },
+    "skillInterface": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entry"],
+      "properties": {
+        "entry": {
+          "$ref": "#/$defs/filePath",
+          "description": "Arquivo SKILL.md (ou equivalente) com frontmatter name/description."
+        }
+      }
+    }
+  }
+}
