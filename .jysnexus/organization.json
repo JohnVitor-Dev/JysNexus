@@ -11,19 +11,24 @@
   "tools": {
     "exemplo-app": {
       "status": "development",
-      "favorite": true,
+      "favorite": false,
       "collections": [],
-      "tags": [],
+      "tags": [
+        "html",
+        "checklist"
+      ],
       "purpose": "",
       "howTo": "",
       "examples": "",
       "notes": "",
       "pending": [],
-      "uses": []
+      "uses": [
+        "exemplo-cli"
+      ]
     },
     "exemplo-cli": {
       "status": "development",
-      "favorite": true,
+      "favorite": false,
       "collections": [],
       "tags": [],
       "purpose": "",
@@ -35,7 +40,7 @@
     },
     "exemplo-mcp": {
       "status": "development",
-      "favorite": true,
+      "favorite": false,
       "collections": [],
       "tags": [],
       "purpose": "",
@@ -47,7 +52,7 @@
     },
     "exemplo-skill": {
       "status": "development",
-      "favorite": true,
+      "favorite": false,
       "collections": [],
       "tags": [],
       "purpose": "",
