@@ -1,7 +1,7 @@
 //! Observação de `tools/` com debounce (T1). Contrato: `docs/arquitetura.md` §4.2.
 
 use crate::error::{CoreError, Result};
-use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{EventKind, RecursiveMode, Watcher};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -11,7 +11,6 @@ use std::time::Duration;
 
 /// Handle do watcher. Parar ou descartar o handle encerra a thread de observação.
 pub struct WatcherHandle {
-    watcher: Option<RecommendedWatcher>,
     stopped: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -21,9 +20,6 @@ impl WatcherHandle {
     pub fn stop(&mut self) {
         if self.stopped.swap(true, Ordering::AcqRel) {
             return;
-        }
-        if let Some(watcher) = self.watcher.take() {
-            drop(watcher);
         }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -86,6 +82,9 @@ where
             match rx_for_notify.recv_timeout(Duration::from_millis(20)) {
                 Ok(event) => {
                     if event_is_relevant(&event, &thread_tools_dir) {
+                        if thread_tools_dir.is_dir() {
+                            let _ = watcher.watch(&thread_tools_dir, RecursiveMode::Recursive);
+                        }
                         let quiet = debounce.max(Duration::from_millis(1));
                         std::thread::sleep(quiet);
                         while rx_for_notify.try_recv().is_ok() {}
@@ -101,7 +100,6 @@ where
     });
 
     Ok(WatcherHandle {
-        watcher: Some(watcher),
         stopped,
         thread: Some(thread),
     })

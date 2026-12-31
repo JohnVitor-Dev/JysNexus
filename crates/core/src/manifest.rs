@@ -48,6 +48,7 @@ pub fn parse_manifest(
             return Err(issues);
         }
     };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let value: Value = match serde_json::from_str(text) {
         Ok(value) => value,
         Err(err) => {
@@ -183,7 +184,7 @@ pub fn validate_argv(argv: &[String]) -> std::result::Result<(), CoreError> {
         ));
     }
     for (index, token) in argv.iter().enumerate() {
-        if token.is_empty() || token.len() > 1024 {
+        if token.is_empty() || token.chars().count() > 1024 {
             return Err(CoreError::InvalidArgs(format!(
                 "token de argv inválido na posição {index}"
             )));
@@ -226,7 +227,7 @@ fn sort_json_keys(value: &mut Value) {
 
 fn validate_cli_tokens(tokens: &[String]) -> Result<()> {
     for (index, token) in tokens.iter().enumerate() {
-        if token.is_empty() || token.len() > 1024 || token.contains('\0') {
+        if token.is_empty() || token.chars().count() > 1024 || token.contains('\0') {
             return Err(CoreError::InvalidArgs(format!(
                 "valor CLI inválido na posição {index}"
             )));
@@ -402,7 +403,8 @@ fn validate_bounded_string(
     issues: &mut Vec<ToolIssue>,
 ) {
     match root.get(key) {
-        Some(Value::String(value)) if value.len() >= min && value.len() <= max => {}
+        Some(Value::String(value))
+            if value.chars().count() >= min && value.chars().count() <= max => {}
         Some(Value::String(_)) => schema_issue(
             issues,
             folder_name,
@@ -502,7 +504,7 @@ fn validate_requirements(
             for (index, value) in values.iter().enumerate() {
                 let json_path = format!("$.requirements[{index}]");
                 match value.as_str() {
-                    Some(text) if (1..=120).contains(&text.len()) => {
+                    Some(text) if (1..=120).contains(&text.chars().count()) => {
                         if !seen.insert(text) {
                             schema_issue(
                                 issues,
@@ -635,7 +637,8 @@ fn validate_argv_value(
     let mut valid = true;
     for (index, token) in argv.iter().enumerate() {
         match token.as_str() {
-            Some(text) if !text.is_empty() && text.len() <= 1024 && !text.contains('\0') => {}
+            Some(text)
+                if !text.is_empty() && text.chars().count() <= 1024 && !text.contains('\0') => {}
             Some(_) => {
                 schema_issue(
                     issues,
@@ -869,7 +872,7 @@ fn validate_interfaces(
             }
             if let Some(title) = app.get("title") {
                 match title.as_str() {
-                    Some(title) if (1..=60).contains(&title.len()) => {}
+                    Some(title) if (1..=60).contains(&title.chars().count()) => {}
                     Some(_) => schema_issue(
                         issues,
                         folder_name,
@@ -1047,7 +1050,7 @@ fn validate_cli_interface(
         let name = arg.get("name").and_then(Value::as_str);
         match name {
             Some(name)
-                if (1..=32).contains(&name.len())
+                if (1..=32).contains(&name.chars().count())
                     && Regex::new(r"^[A-Za-z_][A-Za-z0-9_-]*$")
                         .expect("regex estático válido")
                         .is_match(name) =>
@@ -1165,7 +1168,7 @@ fn validate_cli_interface(
         }
         if let Some(description) = arg.get("description") {
             match description.as_str() {
-                Some(text) if (1..=160).contains(&text.len()) => {}
+                Some(text) if (1..=160).contains(&text.chars().count()) => {}
                 Some(_) => schema_issue(
                     issues,
                     folder_name,

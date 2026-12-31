@@ -38,7 +38,7 @@ pub fn scan_tools(tools_dir: &Path) -> ToolSnapshot {
     entries.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut parsed: Vec<(String, PathBuf, crate::model::Manifest)> = Vec::new();
-    let mut valid_by_folder: BTreeMap<String, (Tool, Vec<ToolIssue>)> = BTreeMap::new();
+    let mut valid_by_folder: BTreeMap<String, Tool> = BTreeMap::new();
 
     for (folder_name, folder) in &entries {
         let manifest_path = folder.join("jys.json");
@@ -80,10 +80,16 @@ pub fn scan_tools(tools_dir: &Path) -> ToolSnapshot {
             .or_default()
             .push((folder_name.clone(), folder.clone()));
     }
-    let duplicates: std::collections::BTreeSet<String> = ids
+    let duplicate_pairs: Vec<(&str, &str)> = ids
         .iter()
-        .filter_map(|(id, folders)| (folders.len() > 1).then(|| id.clone()))
+        .flat_map(|(id, folders)| {
+            folders
+                .iter()
+                .map(move |(folder, _)| (id.as_str(), folder.as_str()))
+        })
         .collect();
+    let duplicates: std::collections::BTreeSet<String> =
+        duplicate_ids(&duplicate_pairs).into_iter().collect();
 
     for (folder_name, folder, manifest) in parsed {
         if duplicates.contains(&manifest.id) {
@@ -112,7 +118,7 @@ pub fn scan_tools(tools_dir: &Path) -> ToolSnapshot {
             }
         };
 
-        let mut warnings = runtime_warnings(tools_dir, &folder, &folder_name, &manifest);
+        let warnings = runtime_warnings(tools_dir, &folder, &folder_name, &manifest);
         let tool = Tool {
             id: manifest.id.clone(),
             name: manifest.name.clone(),
@@ -127,16 +133,13 @@ pub fn scan_tools(tools_dir: &Path) -> ToolSnapshot {
             manifest,
             dir: dunce::canonicalize(&folder).unwrap_or_else(|_| folder.clone()),
             fingerprint,
-            warnings: warnings.clone(),
+            warnings,
         };
-        warnings.drain(..);
-        valid_by_folder.insert(folder_name, (tool, Vec::new()));
+        valid_by_folder.insert(folder_name, tool);
     }
 
-    for (folder_name, (mut tool, _)) in valid_by_folder {
-        let warnings = runtime_warnings(tools_dir, &tool.dir, &folder_name, &tool.manifest);
-        tool.warnings = warnings.clone();
-        snapshot.issues.extend(warnings);
+    for (_folder_name, tool) in valid_by_folder {
+        snapshot.issues.extend(tool.warnings.clone());
         snapshot.tools.push(tool);
     }
     snapshot.tools.sort_by(|a, b| a.id.cmp(&b.id));
@@ -152,6 +155,17 @@ pub fn snapshot_fingerprint(snapshot: &ToolSnapshot) -> String {
     let mut hasher = Sha256::new();
     hasher.update(&bytes);
     hex::encode(hasher.finalize())
+}
+
+fn duplicate_ids(ids: &[(&str, &str)]) -> Vec<String> {
+    let mut counts = BTreeMap::<&str, usize>::new();
+    for (id, _folder) in ids {
+        *counts.entry(id).or_insert(0) += 1;
+    }
+    counts
+        .into_iter()
+        .filter_map(|(id, count)| (count > 1).then(|| id.to_string()))
+        .collect()
 }
 
 /// Lê a documentação de uma ferramenta: `README.md`, senão `SKILL.md`, senão um resumo gerado.
@@ -223,6 +237,31 @@ fn relative_issue_path(tools_dir: &Path, path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
+fn has_valid_skill_frontmatter(text: &str) -> bool {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if !text.starts_with("---") {
+        return false;
+    }
+    let mut lines = text.lines();
+    if lines.next() != Some("---") {
+        return false;
+    }
+    let mut name = false;
+    let mut description = false;
+    for line in lines {
+        if line == "---" {
+            break;
+        }
+        if let Some(value) = line.strip_prefix("name:") {
+            name = !value.trim().is_empty();
+        }
+        if let Some(value) = line.strip_prefix("description:") {
+            description = !value.trim().is_empty();
+        }
+    }
+    name && description
+}
+
 fn runtime_warnings(
     tools_dir: &Path,
     tool_dir: &Path,
@@ -284,10 +323,12 @@ fn runtime_warnings(
 
     if tool_dir.join("SKILL.md").is_file() {
         if let Ok(bytes) = std::fs::read(tool_dir.join("SKILL.md")) {
-            let text = String::from_utf8_lossy(&bytes);
-            let frontmatter_valid = text.starts_with("---")
-                && text.contains("\nname:")
-                && text.contains("\ndescription:");
+            let mut text = String::from_utf8_lossy(&bytes).into_owned();
+            if text.starts_with('\u{feff}') {
+                text.remove(0);
+            }
+            let text = text.replace("\r\n", "\n").replace('\r', "\n");
+            let frontmatter_valid = has_valid_skill_frontmatter(&text);
             if !frontmatter_valid {
                 warnings.push(ToolIssue::warning(
                     "invalid_skill_frontmatter",
@@ -335,4 +376,19 @@ fn runtime_warnings(
         }
     }
     warnings
+}
+
+#[cfg(test)]
+mod tests {
+    use super::duplicate_ids;
+
+    #[test]
+    fn duplicate_ids_retorna_todos_os_ids_repetidos() {
+        let pairs = [
+            ("mesmo", "pasta-a"),
+            ("mesmo", "pasta-b"),
+            ("unico", "pasta-c"),
+        ];
+        assert_eq!(duplicate_ids(&pairs), vec!["mesmo"]);
+    }
 }
