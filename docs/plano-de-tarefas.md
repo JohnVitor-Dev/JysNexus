@@ -17,10 +17,15 @@ Este plano organiza a construção da primeira versão em fases com portões de 
 
 ```text
 Fase 0  Pré-requisitos do ambiente                          [concluída]
-Fase 1  AGENTS.md, arquitetura, esquema, plano              [este commit] ──► aprovação humana
-Fase 2  Esqueleto do projeto + 4 ferramentas de exemplo    ──► commit ──► aprovação humana
-Fase 3  Workers (DAG abaixo)                                ──► revisão/teste ──► aprovação por tarefa ──► merge
+Fase 1  AGENTS.md, arquitetura, esquema, plano              [concluída e aprovada]
+Fase 2  Esqueleto do projeto + 4 ferramentas de exemplo    [concluída]
+Fase 3  T1–T6 (DAG abaixo)                                  [T1–T5 concluídas; T6 em verificação final]
 ```
+
+> Status em 2026-12-31: T1, T2, T3 e T4 foram entregues por workers e integradas em `master`
+> após revisão; T5 (ponte Tauri) e T6 (QA/build) foram executadas pelo coordenador com modelo
+> DeepSeek Flash pago, por instrução do humano após o limite do modelo gratuito. Evidências em
+> [`docs/verificacao.md`](verificacao.md).
 
 ### Fase 0 — Pré-requisitos (concluída)
 
