@@ -1,6 +1,6 @@
 # Arquitetura — JysNexus
 
-Status: proposta da Fase 1, sujeita à aprovação antes da Fase 2.
+Status: aprovada em 2026-12-31, com as correções solicitadas (dependências de T3, erro para `cli` sem `run` e resolução explícita de `argv[0]` em §5.1.1).
 
 ## 1. Visão e princípios
 
@@ -141,7 +141,9 @@ O workspace é a raiz do projeto JysNexus: contém `tools/` e recebe os artefato
    - `default` precisa bater com `kind` (string/boolean);
    - flags e nomes de argumentos CLI não podem se repetir;
    - caminhos relativos (`cwd`, `app.entry`, `skill.entry`) não podem escapar da pasta da ferramenta;
-   - manifesto com interface `cli`/`mcp` deve ter ao menos um comando utilizável em algum SO (avisos por SO ausente são permitidos).
+   - interface `cli` exige ao menos um `commands.<so>.run` (em `windows` ou `linux`); ter apenas `mcp` não basta (`missing_command`);
+   - interface `mcp` exige ao menos um comando MCP efetivo em algum SO (`commands.<so>.mcp` ou, na falta dele, `commands.<so>.run`); sem nenhum, `missing_command`;
+   - ausência de comando apenas em um dos SOs não é erro de manifesto: vira warning `unsupported_os` para aquele SO.
 3. Um manifesto com qualquer erro de schema/regra é **inválido**: não entra no catálogo executável, mas aparece em "Problemas" com pasta, código, caminho JSON e mensagem.
 4. Ferramenta válida recebe verificações de runtime que geram `warning` (não invalidam):
    - `README.md` ausente (e sem `SKILL.md` de fallback) → `missing_docs`;
@@ -168,6 +170,25 @@ O snapshot retornado contém `tools` (válidas), `issues` (erros e avisos, inclu
 - `argv` é executado diretamente, sem shell. A UI nunca monta linha de comando; ela envia valores dos argumentos declarados em `interfaces.cli.args` e o core monta o `argv` final (append dos argumentos após o comando base).
 - O core nunca interpola strings em um shell. Valores de argumentos são tokens únicos, mesmo com espaços, aspas ou `;`.
 - No Windows, `python` é o executável usual; no Linux, `python3`. Os exemplos declaram ambos em `commands`.
+
+#### 5.1.1 Resolução de `argv[0]`
+
+A resolução acontece no core, antes de qualquer spawn ou escrita de config de MCP, e produz sempre um caminho absoluto para o programa. Ela depende do SO-alvo e do `cwd` já resolvido. Seja `tool_dir` a pasta real da ferramenta (canonicalizada) e `cwd = canonical(tool_dir / commands[so].cwd.unwrap_or("."))`; `cwd` precisa existir, ser diretório e permanecer dentro de `tool_dir`.
+
+1. **Nome simples** (`python`, `node`, `git`): não contém separador de caminho (`/`; no Windows também `\`) e não começa com `./`, `.\` ou `../`. É resolvido **somente pelo `PATH` herdado**, nunca pelo `cwd`. O primeiro arquivo executável encontrado é usado; se nenhum for encontrado → `ProgramNotFound`.
+   - **Windows:** para cada diretório de `PATH`, tentar `nome + ext` para as extensões de `PATHEXT` que sejam nativas (`.exe`, `.com`, case-insensitive; padrão `.EXE;.COM` se `PATHEXT` não estiver definido). `.bat`, `.cmd`, `.ps1` e associações não são aceitos, pois exigiriam shell.
+   - **Linux:** para cada diretório de `PATH` (entradas vazias são ignoradas), aceitar arquivo regular com bit de execução (`x`) para o usuário atual; scripts com shebang são válidos.
+2. **Caminho relativo** (`bin/app`, `./app`, `.\app.exe`, `sub/ferramenta`): contém separador ou começa com `./`, `.\` ou `../`. É resolvido contra o `cwd` resolvido: `cwd.join(argv[0])`. O caminho é normalizado/canonicalizado e precisa permanecer dentro de `tool_dir` (tentar escapar com `..` → `ProgramEscapesTool`).
+   - Exemplo: `cwd: "."`, `argv[0]: "bin/app"` → `<tool_dir>/bin/app` (Linux) / `<tool_dir>/bin/app.exe` (Windows, ver abaixo).
+   - Exemplo: `cwd: "dist"`, `argv[0]: "bin/app"` → `<tool_dir>/dist/bin/app`. Para se referir ao próprio `cwd`, use `./app` ou `.\app.exe`.
+   - **Windows:** aceitar somente executáveis nativos. Se o caminho já terminar em `.exe` ou `.com` (case-insensitive) e existir, usá-lo; caso contrário, tentar `caminho + ".exe"` e depois `caminho + ".com"`. Um arquivo sem extensão ou com `.bat`/`.cmd`/`.sh` não é executável direto → `ProgramNotExecutable` (ou `ProgramNotFound` se nenhuma tentativa existir). Nunca invocar `cmd.exe` implicitamente.
+   - **Linux:** aceitar o arquivo exato se for regular e executável (`x`); não acrescentar extensões. Se existir mas não for executável → `ProgramNotExecutable`; se não existir → `ProgramNotFound`.
+3. **Caminho absoluto** (`/usr/bin/python3`, `C:\Python\python.exe`, `\\?\...`): usado como está, sem confinamento em `tool_dir`, com as mesmas verificações de executabilidade do SO (Windows: `.exe`/`.com` ou tentativa de sufixo `.exe`/`.com`; Linux: arquivo regular com bit `x`). Caminhos absolutos tornam o manifesto específico da máquina e são desencorajados nos exemplos, mas são permitidos.
+4. O programa resolvido (caminho absoluto) substitui `argv[0]` no spawn. Os demais tokens são passados literalmente, sem alteração.
+5. A mesma resolução é usada na ativação MCP: o comando gravado em `.opencode/...` e em `.mcp.json` usa o caminho absoluto resolvido e `cwd` absoluto, para que o agente não dependa da própria lógica de resolução nem do diretório de onde foi iniciado.
+6. O diálogo de confirmação e o histórico mostram o comando resolvido (programa absoluto + argumentos) e o `cwd` absoluto. O `fingerprint` de aprovação continua sendo o hash do manifesto; a resolução é determinística para um mesmo ambiente e é coberta por testes no Windows e em lógica Unix testável.
+
+Erros dessa etapa: `CwdInvalid`, `ProgramNotFound`, `ProgramNotExecutable`, `ProgramEscapesTool`. Todos são retornados antes de qualquer spawn ou escrita de configuração.
 
 ### 5.2 Ciclo de vida
 
@@ -252,7 +273,7 @@ Escopo **projeto** (workspace), para não alterar configurações globais do usu
 
 Notas:
 
-- O comando MCP usa `commands.<so>.mcp`, se existir; senão `commands.<so>.run`. Sem comando para o SO atual, a ativação de MCP retorna erro explicativo.
+- O comando MCP usa `commands.<so>.mcp`, se existir; senão `commands.<so>.run`, com `argv[0]` e `cwd` resolvidos conforme §5.1.1 e gravados como caminhos absolutos. Sem comando para o SO atual, a ativação de MCP retorna erro explicativo.
 - Links: symlink em Unix; junction em Windows (não exige privilégio de administrador). Se a criação de link falhar, a ativação falha com erro claro (não copia silenciosamente, para evitar skill obsoleta). A desativação remove apenas o link que aponta para a ferramenta.
 - Configurações e links de integração são artefatos locais e ficam no `.gitignore`. Nenhum segredo é escrito; se uma entrada precisar de token, o usuário configura a variável de ambiente no próprio agente.
 - Ativar só é permitido para ferramentas com `agent` em `users` e com a interface correspondente. A UI mostra claramente o que será alterado (caminho do arquivo, chave e comando) antes de o usuário ligar o toggle.
@@ -330,7 +351,7 @@ Watcher detecta alteração → debounce → `scan` → snapshot comparado → `
 
 ## 12. Segurança e ameaça (v1)
 
-- **Execução:** sem shell; `cwd` confinado à pasta da ferramenta; argumentos são tokens únicos; aprovação obrigatória por hash de manifesto; árvore de processos encerrada de fato.
+- **Execução:** sem shell; `cwd` confinado à pasta da ferramenta; `argv[0]` resolvido explicitamente (§5.1.1: nome simples via `PATH`, relativo a partir do `cwd`, absoluto como está; no Windows só `.exe`/`.com`); argumentos são tokens únicos; aprovação obrigatória por hash de manifesto; árvore de processos encerrada de fato.
 - **Permissões:** declaradas no manifesto e exibidas no card/detalhe/diálogo de confirmação. Para processos CLI/MCP, a v1 **não** aplica sandbox de SO (a ferramenta roda com os direitos do usuário); a declaração é informativa e orienta o consentimento. Para telas `app`, a CSP restringe rede conforme `permissions` e o iframe é sandboxed. Sandbox de processo por SO fica registrado como evolução futura.
 - **Configurações de agentes:** merge sem sobrescrita, ledger de propriedade, conflito explícito, escrita atômica, nunca apaga configurações existentes.
 - **Interface:** Markdown sanitizado, logs como texto, CSP restritiva, iframe sandbox sem same-origin, links externos via opener do sistema (somente http/https), nenhum segredo em logs do próprio app.
@@ -338,7 +359,7 @@ Watcher detecta alteração → debounce → `scan` → snapshot comparado → `
 
 ## 13. Estratégia de testes
 
-- **Core (Rust):** testes unitários/integração por módulo, em diretórios temporários (`tempfile`), sem Tauri/rede. Inclui: validação de manifesto (feliz + cada regra de erro), descoberta com pastas válidas/inválidas/duplicadas, watcher com criação/alteração/remoção real, execução com stdout/stderr/exit/stop de árvore, aprovação e invalidação por hash, migrações e retenção SQLite, merge JSONC preservando comentários/chaves, conflito e desativação segura, link/junction de skills, templates válidos e scaffold sem sobrescrita.
+- **Core (Rust):** testes unitários/integração por módulo, em diretórios temporários (`tempfile`), sem Tauri/rede. Inclui: validação de manifesto (feliz + cada regra de erro, incluindo `cli` sem `run` e `mcp` sem comando efetivo), descoberta com pastas válidas/inválidas/duplicadas, watcher com criação/alteração/remoção real, resolução de `argv[0]` (nome simples via `PATH`, relativo ao `cwd` no Windows com `.exe`/`.com` e no Linux com bit `x`, absoluto, escapes e arquivos não executáveis), execução com stdout/stderr/exit/stop de árvore, aprovação e invalidação por hash, migrações e retenção SQLite, merge JSONC preservando comentários/chaves, conflito e desativação segura, link/junction de skills, templates válidos e scaffold sem sobrescrita.
 - **Frontend:** Vitest + Testing Library para busca/filtros, navegação por teclado do palette e filtros, montagem de argumentos, renderização de estados (vazio, erro, execução, aprovação) com API mockada; `svelte-check` e build de produção.
 - **Integração:** `cargo check --workspace`, `npm run build`, `npm run tauri dev` com smoke manual roteirizado; `npm run tauri build` nos marcos. Verificação nativa Linux fica documentada como pendente neste host Windows.
 

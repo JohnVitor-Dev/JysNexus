@@ -10,6 +10,7 @@ Este plano organiza a construção da primeira versão em fases com portões de 
 - Pode haver mais de um worker com o mesmo modelo, desde que em worktrees/branches diferentes.
 - Cada worker recebe uma tarefa autocontida, com caminhos permitidos e critérios de aceite; tarefas só rodam em paralelo quando a coluna "Depende de" permite.
 - **Portão de merge:** ao terminar uma tarefa, o coordenador revisa o diff, roda os checks, registra evidências e pede aprovação humana. Só depois do "aprovado" faz o merge em `master`. Nenhum merge acontece sem essa aprovação.
+  - **Instrução vigente do humano (2026-12-31):** após aprovar a Fase 1 com as correções solicitadas, o humano autorizou iniciar e **só parar ao finalizar**. Na Fase 3, o coordenador mantém a revisão e os testes de cada entrega antes do merge e registra as evidências em `docs/verificacao.md`, mas não pausa para aprovações intermediárias.
 - Se uma tarefa reprovar na revisão, o coordenador devolve os ajustes ao mesmo worker (ou reabre a tarefa) antes de pedir aprovação.
 
 ## Visão geral das fases
@@ -44,7 +45,7 @@ Entregáveis:
 - `docs/jys.schema.json`
 - `docs/plano-de-tarefas.md`
 
-**Portão:** commit no `master` e pausa para aprovação humana antes de qualquer código.
+**Portão:** aprovada pelo humano em 2026-12-31 com as correções: T3 depende de T1 e T2; `cli` sem `run` em nenhum SO é erro; resolução de `argv[0]` relativo definida e testada. Commitada no `master`; execução segue até a finalização.
 
 ### Fase 2 — Esqueleto e ferramentas de exemplo (coordenador, antes de workers)
 
@@ -69,46 +70,26 @@ Entregáveis:
 ## DAG da Fase 3
 
 ```text
-                        ┌──────────────────────────────┐
-                        │ F2 (esqueleto, já em master) │
-                        └──────────────┬───────────────┘
-             ┌─────────────────────────┼─────────────────────────┐
-             ▼                         ▼                         ▼
-      ┌─────────────┐           ┌─────────────┐           ┌─────────────┐
-      │ T1 (Copilot)│           │ T2 (OpenCode│           │ T4 (Copilot)│
-      │ manifesto,  │           │  Flash Free)│           │ frontend    │
-      │ descoberta, │           │ execução,   │           │ Svelte      │
-      │ watcher     │           │ SQLite, logs│           │ (API mock)  │
-      └──────┬──────┘           └──────┬──────┘           └──────┬──────┘
-             │                         ▼                         │
-             │                  ┌─────────────┐                  │
-             │                  │ T3 (OpenCode│                  │
-             │                  │  Flash Free)│                  │
-             │                  │ integrações │                  │
-             │                  │ + scaffold  │                  │
-             │                  └──────┬──────┘                  │
-             │                         │                         │
-             └─────────────────────────┼─────────────────────────┘
-                                       ▼
-                                ┌─────────────┐
-                                │ T5 (OpenCode│
-                                │  Flash Free)│
-                                │ ponte Tauri │
-                                └──────┬──────┘
-                                       ▼
-                                ┌─────────────┐
-                                │ T6 (Copilot)│
-                                │ QA, E2E,    │
-                                │ build final │
-                                └─────────────┘
+F2 (esqueleto em master)
+ │
+ ├──► T1 (Copilot)   manifesto, descoberta, watcher ──┐
+ │                                                     ├──► T3 (OpenCode Flash Free) ──┐
+ ├──► T2 (OpenCode)  execução, SQLite, logs, argv[0] ─┘    integrações + scaffold       │
+ │                                                                                      ├──► T5 (OpenCode) ──► T6 (Copilot)
+ └──► T4 (Copilot)   frontend Svelte (API mock) ───────────────────────────────────────┘    ponte Tauri        QA + build
 ```
+
+- **T1**, **T2** e **T4** são independentes entre si.
+- **T3** depende de **T1 e T2** (manifesto/validação de T1; ledger SQLite e resolvedor de `argv[0]` de T2).
+- **T5** depende de **T1, T2, T3 e T4**.
+- **T6** depende de **T5**.
 
 ### Ondas de execução
 
 | Onda | Tarefas em paralelo | Condição de início |
 | --- | --- | --- |
 | 1 | **T1**, **T2**, **T4** | F2 aprovada e commitada em `master`; cada worker em worktree próprio a partir de `master`. |
-| 2 | **T3** | T2 revisada, aprovada e mergeada em `master` (o ledger SQLite faz parte de T2). |
+| 2 | **T3** | T1 e T2 revisadas, aprovadas e mergeadas em `master` (T3 usa o validador/manifesto de T1, o ledger SQLite e o resolvedor de `argv[0]` de T2). |
 | 3 | **T5** | T1, T2, T3 e T4 revisadas, aprovadas e mergeadas. |
 | 4 | **T6** | T5 revisada, aprovada e mergeada. |
 
@@ -134,6 +115,7 @@ T1, T2 e T4 são independentes porque:
 - **Critérios de aceite:**
   - Todos os códigos de erro/warning da tabela de `docs/jys-json.md` têm teste.
   - Manifestos inválidos nunca causam panic; snapshot contém os problemas e as ferramentas válidas restantes.
+  - `cli` sem nenhum `commands.<so>.run` (inclusive quando só há `mcp`) é erro `missing_command`; `mcp` sem nenhum comando efetivo (`mcp` ou `run`) em nenhum SO também é erro; ausência em apenas um SO é warning `unsupported_os`.
   - `id` diferente da pasta e ids duplicados são rejeitados.
   - Caminhos `../`, absolutos, com `\` ou `:` são rejeitados; caminhos válidos são canonicalizados dentro da pasta.
   - Watcher detecta criação, alteração de `jys.json` e remoção de pasta com debounce (teste de integração real em diretório temporário, com timeout folgado e sem flakiness).
@@ -149,9 +131,11 @@ T1, T2 e T4 são independentes porque:
 - **Escopo:**
   1. `state`: abertura do SQLite, PRAGMAs, migrações via `user_version` (v1 com `preferences`, `tool_approvals`, `runs`, `run_logs`, `integrations`), preferências, aprovações por `(tool_id, fingerprint)`, histórico de execuções, gravação/leitura de logs, prune (200 execuções/30 dias), marcação de execuções órfãs como `interrupted`, métodos de ledger de integrações (CRUD) para T3.
   2. `execution`: `RunManager` em tokio com uma execução ativa por ferramenta, limite de 8, spawn direto sem shell, injeção de `argv` CLI já montado por `manifest`/`model`, captura de stdout/stderr, remoção de ANSI, eventos `RunLog`/`RunStatus`, ring buffer de 10.000 linhas, writer em lote (~100 ms/100 linhas), truncamento em 20.000 linhas persistidas, `stop_run` com encerramento gracioso e forçado de toda a árvore (Job Object no Windows, grupo no Unix), limpeza de todos os processos no shutdown.
-  3. Fluxo de aprovação no core: `start_run` retorna `ApprovalRequired` quando o fingerprint atual não está aprovado; `confirm_and_start_run` grava aprovação e inicia; nunca inicia processo antes disso.
+  3. **Resolvedor de `argv[0]`** (função pública reutilizada por T3/T5), conforme `docs/arquitetura.md` §5.1.1: `cwd` resolvido e confinado; nome simples somente via `PATH` (Windows: `.exe`/`.com` via `PATHEXT`, rejeitando `.bat`/`.cmd`; Linux: arquivo regular com bit `x`); caminho relativo resolvido contra o `cwd` (Windows tenta `.exe` depois `.com`; Linux usa o arquivo exato), canonicalizado e confinado a `tool_dir`; absoluto como está; o caminho absoluto resolvido substitui `argv[0]` no spawn e é exposto no preview/histórico. Erros: `CwdInvalid`, `ProgramNotFound`, `ProgramNotExecutable`, `ProgramEscapesTool`.
+  4. Fluxo de aprovação no core: `start_run` retorna `ApprovalRequired` quando o fingerprint atual não está aprovado (com comando resolvido, `cwd` absoluto e permissões no preview); `confirm_and_start_run` grava aprovação e inicia; nunca inicia processo antes disso.
 - **Critérios de aceite:**
   - Testes de: stdout/stderr, exit 0, exit ≠ 0, comando inexistente, `cwd` inválido, limite de concorrência/uma execução por ferramenta, argumentos com espaços/metacaracteres sem interpretação de shell, stop de processo que gera filhos (verificar que o filho também morre), logs persistidos e recuperados, truncamento, retenção, aprovação por hash e invalidação quando o hash muda, órfãos marcados como `interrupted`.
+  - Testes de resolução de `argv[0]`: no Windows, `cwd` + `bin/app` encontra `bin/app.exe` (e `.com`), caminho já com `.exe`, arquivo `.bat`/`.cmd` rejeitado, escape com `..` rejeitado, nome simples ausente do `PATH` não cai no `cwd`; em Linux (lógica Unix testável + `cfg(unix)`), `cwd` + `bin/app` usa o arquivo exato com bit `x`, sem bit `x` retorna `ProgramNotExecutable`, escape é rejeitado e nome simples é buscado só no `PATH`. Testar também `cwd` relativo diferente de `"."` e um caso real de spawn de script/executável relativo no Windows (ex.: cópia de `python.exe` ou executável de teste em `bin/`).
   - Escrita de logs em lote não bloqueia os leitores; locks de SQLite não são mantidos durante espera de processo.
   - Testes rodam em Windows; caminhos Unix compilam sob `cfg` e a lógica testável é coberta.
   - `cargo test -p jysnexus-core` verde.
@@ -177,13 +161,14 @@ T1, T2 e T4 são independentes porque:
 ### T3 — Core: integrações de agentes e scaffold de ferramentas
 
 - **Modelo:** OpenCode (`opencode/deepseek-v4.1-flash-free`).
-- **Depende de:** T2 revisada, aprovada e mergeada (métodos de ledger em `state.rs`).
+- **Depende de:** T1 e T2 revisadas, aprovadas e mergeadas (T1 fornece validação/manifesto; T2 fornece o ledger SQLite em `state.rs` e o resolvedor de `argv[0]` reutilizado na ativação MCP).
 - **Caminhos permitidos:** `crates/core/src/integrations.rs` (e subdiretório `integrations/` se necessário), `crates/core/src/scaffold.rs`, `crates/core/templates/**`, `crates/core/tests/integration_*.rs`, `crates/core/tests/scaffold_*.rs`; ajustes mínimos em `state.rs` apenas para ledger, se indispensável e documentados.
 - **Objetivo:** implementar ativação segura de MCP/skills para OpenCode e GitHub Copilot e criação de ferramentas a partir de templates, conforme `docs/arquitetura.md` §8 e §9.
 - **Escopo:**
   1. Integrações:
      - Detecção do config OpenCode de projeto (`.opencode/opencode.jsonc`, `.opencode/opencode.json`, `opencode.jsonc`, `opencode.json`; criar `.opencode/opencode.json` se nenhum existir) e edição JSONC preservando comentários/formatação (`jsonc-parser`), chave `mcp.servers["jysnexus-<id>"]`.
      - `.mcp.json` para Copilot com `mcpServers["jysnexus-<id>"]` no formato portátil (`type: "local"`, `command`, `args`, `cwd`, `tools: ["*"]`).
+     - A ativação MCP resolve `argv[0]` e `cwd` pelo resolvedor de T2 (`docs/arquitetura.md` §5.1.1) e grava caminhos absolutos; os testes usam `bin/app` relativo em `cwd` e conferem o caminho gravado.
      - Skills: link/junction em `.opencode/skills/<id>` e `.github/skills/<id>` apontando para `tools/<id>`.
      - Merge seguro com ledger: idempotência, atualização somente do que é nosso, conflito sem escrita quando a entrada foi modificada ou não é nossa, desativação só do que é nosso, arquivo inválido nunca sobrescrito, escrita atômica, rollback em falha, verificação de `agent` em `users` e de interface/SO.
      - `list_activations` / `set_activation` com estados `active`, `inactive`, `modified`, `conflict`, `error`.
@@ -191,7 +176,7 @@ T1, T2 e T4 são independentes porque:
      - Templates embutidos `cli-python`, `mcp-python`, `skill`, `app-html` (manifesto, README, fontes; MCP Python sem dependências externas com handshake mínimo).
      - Validação do id, recusa de pasta existente, criação em temporário + rename, limpeza em erro, validação do manifesto gerado pelo validador do core.
   3. Testes:
-     - Preservação de chaves e comentários existentes em JSONC; criação de config ausente; conflito quando entrada alheia/modificada; idempotência; desativação segura; entrada removida manualmente; arquivo malformado intacto; links/junctions (criar, verificar destino, remover só o nosso, conflito com pasta real); todos os templates gerados passam no validador; scaffold não sobrescreve; falha limpa.
+     - Preservação de chaves e comentários existentes em JSONC; criação de config ausente; conflito quando entrada alheia/modificada; idempotência; desativação segura; entrada removida manualmente; arquivo malformado intacto; comando MCP com `argv[0]` relativo resolvido para caminho absoluto; links/junctions (criar, verificar destino, remover só o nosso, conflito com pasta real); todos os templates gerados passam no validador; scaffold não sobrescreve; falha limpa.
 - **Critérios de aceite:** `cargo test -p jysnexus-core` verde; nenhum teste depende de configs globais reais do usuário (usar diretórios temporários e `HOME`/`COPILOT_HOME` isolados quando necessário).
 - **Evidência de entrega:** relatório com testes, decisões de formato verificadas na documentação oficial, commit na branch e riscos.
 
@@ -203,7 +188,7 @@ T1, T2 e T4 são independentes porque:
 - **Objetivo:** substituir os mocks pela implementação real, expondo todos os comandos/eventos e o protocolo de tela de ferramenta.
 - **Escopo:**
   1. Estado gerenciado `Core` inicializado com paths resolvidos (`JYSNEXUS_HOME` > preferência > dev > cwd > data_dir/workspace), migrações, prune e watcher em background; eventos do core → eventos Tauri (`workspace://changed`, `run://log`, `run://status`).
-  2. Comandos Tauri finos e assíncronos para todo o contrato de `api.ts`: listar/detalhar/ler doc, iniciar/confirmar/parar execução, logs, integrações, scaffold, preferências, rescan, URL da tela `app`.
+  2. Comandos Tauri finos e assíncronos para todo o contrato de `api.ts`: listar/detalhar/ler doc, iniciar/confirmar/parar execução (com preview do comando já resolvido: `argv[0]` absoluto + `cwd` absoluto), logs, integrações, scaffold, preferências, rescan, URL da tela `app`.
   3. Protocolo `jys-app://` (ou `http://jys-app.localhost` no Windows) servindo apenas arquivos dentro de `tools/<id>/`, com canonicalização/path traversal, cabeçalhos corretos e CSP condicionada por `network`; iframe sandbox em T4 compatível.
   4. CSP da janela principal restritiva; capabilities mínimas; plugin opener apenas para http/https; shutdown encerra execuções ativas.
   5. Abertura rápida: janela não espera a varredura; UI recebe snapshot via comando assíncrono e eventos; nenhuma chamada bloqueia a thread principal.

@@ -90,11 +90,21 @@ Cada pasta diretamente dentro de `tools/` é uma ferramenta independente e preci
 - Cada SO aceita `run`, `mcp` e `cwd`; exige ao menos `run` ou `mcp`.
 - `run`: `argv` (1–64 strings de 1–1024 caracteres), executado **sem shell**. É o comando base para executar a ferramenta e para a interface `cli` (os argumentos do formulário são anexados ao final).
 - `mcp`: `argv` opcional para o servidor MCP stdio. Se ausente, a ativação MCP usa `run`.
-- `cwd`: caminho relativo (ou `"."`) dentro da pasta da ferramenta; padrão `"."`.
+- `cwd`: caminho relativo (ou `"."`) dentro da pasta da ferramenta; padrão `"."`. É o diretório de trabalho e a base para resolver `argv[0]` relativo.
 - Se o SO atual não tem o comando necessário, a ferramenta continua válida e listada, mas executar/ativar MCP fica desabilitado com a explicação "sem comando para este sistema operacional" (warning `unsupported_os`).
 - Ferramenta só com `mcp` (sem `run`) não tem botão Executar; só ativação MCP.
 - Ferramentas só de `skill` ou `app` podem ter `commands: {}`.
-- Ferramentas com `cli` ou `mcp` devem ter ao menos um comando utilizável em `windows` ou `linux` (erro `missing_command`).
+- Interface `cli` exige ao menos um `commands.<so>.run` em `windows` ou `linux`; ter somente `mcp` não satisfaz a interface CLI (erro `missing_command`).
+- Interface `mcp` exige ao menos um comando MCP efetivo em `windows` ou `linux` (`commands.<so>.mcp`, ou `run` quando `mcp` não existe); sem nenhum, erro `missing_command`.
+
+#### Resolução de `argv[0]` (execução e MCP)
+
+O core resolve `argv[0]` antes de executar ou de gravar config de MCP (detalhes normativos em `docs/arquitetura.md` §5.1.1):
+
+- **Nome simples** (`python`, `node`): buscado somente no `PATH` herdado, nunca no `cwd`. No Windows valem apenas extensões nativas `.exe`/`.com` (via `PATHEXT`; `.bat`/`.cmd` são rejeitados para não invocar shell). No Linux o arquivo precisa ser regular e ter bit de execução.
+- **Caminho relativo** (`bin/app`, `./app`, `bin/app.exe`): resolvido contra o `cwd` resolvido (`cwd.join(argv[0])`), canonicalizado e confinado à pasta da ferramenta. No Windows, `bin/app` tenta `bin/app.exe` e depois `bin/app.com`; no Linux, usa o arquivo exato `bin/app` (com bit `x`). Ex.: `cwd: "."` + `argv[0]: "bin/app"` → `<tool>/bin/app.exe` no Windows e `<tool>/bin/app` no Linux. Com `cwd: "dist"`, `argv[0]: "bin/app"` → `<tool>/dist/bin/app[.exe]`.
+- **Caminho absoluto**: usado como está, com as mesmas verificações de executabilidade do SO.
+- O caminho absoluto resolvido substitui `argv[0]` no spawn e é o `command` gravado na ativação MCP; o `cwd` gravado também é absoluto. Falhas retornam `CwdInvalid`, `ProgramNotFound`, `ProgramNotExecutable` ou `ProgramEscapesTool` antes de qualquer efeito colateral.
 
 ### `permissions`
 
@@ -154,7 +164,7 @@ Montagem do `argv` final (feita pelo core, nunca pela UI):
 - Argumento com `flag` e `kind=boolean`: anexa `[flag]` somente quando verdadeiro.
 - Argumento sem `flag` (posicional): anexa apenas o valor, na ordem de declaração, quando informado (ou com `default`). Posicional booleano é inválido (erro `invalid_cli_arg`).
 - Valores são sempre tokens únicos; nada é interpretado por shell.
-- Requer `commands.<so>.run` para o SO atual.
+- Requer `commands.<so>.run` para o SO atual (ausência em um SO gera warning `unsupported_os`; ausência de `run` em todos os SOs é erro `missing_command`).
 
 #### `mcp` — servidor MCP (stdio)
 
@@ -163,7 +173,7 @@ Montagem do `argv` final (feita pelo core, nunca pela UI):
 ```
 
 - `transport` deve ser `"stdio"` na v1.
-- O comando é `commands.<so>.mcp` (ou `run`, se `mcp` não existir), executado com `cwd` resolvido para a pasta da ferramenta.
+- O comando é `commands.<so>.mcp` (ou `run`, se `mcp` não existir), executado com `cwd` resolvido para a pasta da ferramenta. Sem nenhum comando MCP efetivo em `windows`/`linux`, o manifesto é inválido (`missing_command`).
 - A ativação para agentes é descrita em `docs/arquitetura.md` §8.
 
 #### `skill` — pasta com `SKILL.md`
@@ -192,7 +202,7 @@ Erros (manifesto inválido; a ferramenta não entra no catálogo executável e a
 | `duplicate_id` | Mais de uma pasta com o mesmo `id` (todas são invalidadas). |
 | `invalid_path` | Caminho relativo inválido ou que escapa da pasta. |
 | `invalid_cli_arg` | Nome/flag duplicado, `required` + `default`, `default` incompatível com `kind`, posicional booleano. |
-| `missing_command` | Interface `cli` ou `mcp` sem nenhum comando em `windows`/`linux`. |
+| `missing_command` | Interface `cli` sem nenhum `commands.<so>.run` em `windows`/`linux` (mesmo que haja `mcp`), ou interface `mcp` sem nenhum comando MCP efetivo (`mcp` ou `run`) em `windows`/`linux`. |
 
 Warnings (ferramenta válida, com aviso visível):
 

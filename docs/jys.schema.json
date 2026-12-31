@@ -152,7 +152,7 @@
         "minLength": 1,
         "maxLength": 1024
       },
-      "description": "Executável e argumentos, passados diretamente sem shell."
+      "description": "Executável e argumentos, passados diretamente sem shell. argv[0] é resolvido pelo core: nome simples via PATH; caminho relativo a partir de commands.<so>.cwd (Windows tenta .exe/.com; Linux exige bit de execução); absoluto como está. Ver docs/arquitetura.md §5.1.1."
     },
     "osCommands": {
       "type": "object",
