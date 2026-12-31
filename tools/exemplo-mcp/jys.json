@@ -1,18 +1,23 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "exemplo-mcp",
   "name": "Exemplo MCP",
+  "type": "mcp",
   "description": "Servidor MCP stdio mínimo em Python puro com ferramentas de eco e soma.",
   "version": "0.1.0",
+  "status": "ready",
   "category": "exemplos",
+  "tags": ["python", "mcp"],
   "users": ["agent"],
-  "requirements": ["Python 3.11+"],
-  "commands": {
-    "windows": { "mcp": ["python", "server.py"], "cwd": "." },
-    "linux": { "mcp": ["python3", "server.py"], "cwd": "." }
-  },
-  "permissions": [],
-  "interfaces": {
-    "mcp": { "transport": "stdio" }
+  "notes": "Requer Python 3.11+.",
+  "actions": {
+    "mcp": {
+      "serverName": "exemplo-mcp",
+      "instructions": "Servidor MCP stdio em Python padrão (eco e soma).",
+      "config": {
+        "command": "python",
+        "args": ["server.py"]
+      }
+    }
   }
 }

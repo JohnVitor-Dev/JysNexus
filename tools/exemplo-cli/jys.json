@@ -1,44 +1,20 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "exemplo-cli",
   "name": "Exemplo CLI",
-  "description": "Saudação por linha de comando que demonstra argumentos com flag, valor padrão e booleano.",
+  "type": "cli",
+  "description": "Saudação por linha de comando em Python.",
   "version": "0.1.0",
+  "status": "ready",
   "category": "exemplos",
+  "tags": ["python", "cli"],
   "users": ["human", "agent"],
-  "requirements": ["Python 3.11+"],
-  "commands": {
-    "windows": { "run": ["python", "main.py"], "cwd": "." },
-    "linux": { "run": ["python3", "main.py"], "cwd": "." }
-  },
-  "permissions": [],
-  "interfaces": {
-    "cli": {
-      "args": [
-        {
-          "name": "nome",
-          "flag": "--nome",
-          "kind": "string",
-          "required": false,
-          "default": "mundo",
-          "description": "Nome a cumprimentar."
-        },
-        {
-          "name": "maiusculas",
-          "flag": "--maiusculas",
-          "kind": "boolean",
-          "required": false,
-          "default": false,
-          "description": "Exibe a saudação em maiúsculas."
-        },
-        {
-          "name": "vezes",
-          "flag": "--vezes",
-          "kind": "string",
-          "required": false,
-          "description": "Quantas vezes repetir a saudação (padrão: 1)."
-        }
-      ]
+  "notes": "Requer Python 3.11+.\n\nFlags disponíveis:\n- `--nome <texto>`: nome a cumprimentar (padrão: `mundo`).\n- `--maiusculas`: exibe a saudação em maiúsculas.\n- `--vezes <n>`: quantas vezes repetir a saudação (padrão: `1`).",
+  "actions": {
+    "run": {
+      "label": "Rodar saudação",
+      "command": ["python", "main.py", "--nome", "mundo"],
+      "cwd": "."
     }
   }
 }

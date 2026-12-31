@@ -1,18 +1,18 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "exemplo-app",
   "name": "Exemplo App",
-  "description": "Checklist interativo que demonstra uma tela própria exibida dentro do JysNexus.",
+  "type": "app",
+  "description": "Checklist interativo que abre diretamente no navegador do sistema.",
   "version": "0.1.0",
+  "status": "ready",
   "category": "exemplos",
+  "tags": ["html", "checklist"],
   "users": ["human"],
-  "requirements": [],
-  "commands": {},
-  "permissions": [],
-  "interfaces": {
-    "app": {
-      "entry": "ui/index.html",
-      "title": "Checklist de exemplo"
+  "actions": {
+    "open": {
+      "label": "Abrir checklist",
+      "path": "ui/index.html"
     }
   }
 }

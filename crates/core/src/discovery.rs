@@ -1,153 +1,414 @@
-//! Varredura de `tools/` e leitura de documentação (T1). Contrato: `docs/arquitetura.md` §4.
+//! Descoberta unificada (`tools/` + `catalog.json`), inspeção de pasta e leitura de documentação.
+//! Contrato: `docs/arquitetura.md` §4.
 
-use crate::error::{CoreError, Result};
-use crate::manifest::{fingerprint_manifest, parse_manifest};
-use crate::model::{DocSource, TargetOs, Tool, ToolDoc, ToolIssue, ToolSnapshot};
-use crate::paths::{is_valid_relative_path, is_valid_tool_id, safe_join_within};
+use crate::catalog::{load_catalog, CatalogEntrySource};
+use crate::error::Result;
+use crate::manifest::parse_card;
+use crate::model::{
+    DocSource, FolderInspection, Tool, ToolCard, ToolDoc, ToolIssue, ToolSnapshot, ToolSource,
+    ToolType,
+};
+use crate::paths::to_kebab_case;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// Limite da documentação Markdown lida por ferramenta (README/SKILL).
 pub const MAX_DOC_BYTES: usize = 512 * 1024;
 
-/// Varre os filhos diretos de `tools_dir` e devolve ferramentas válidas + todos os problemas.
+/// Varre o catálogo unificado: entradas de `<data_dir>/catalog.json` + subpastas de `tools_dir`
+/// que contenham `jys.json`.
 ///
-/// Nunca entra em pânico por causa de manifestos inválidos ou erros de leitura.
-pub fn scan_tools(tools_dir: &Path) -> ToolSnapshot {
+/// Subpastas em `tools_dir` sem `jys.json` são ignoradas sem gerar erro.
+/// Pastas cadastradas que não existem mais viram aviso `missing_path` sem derrubar o app.
+pub fn scan_catalog(tools_dir: &Path, data_dir: &Path) -> ToolSnapshot {
     let mut snapshot = ToolSnapshot::empty(tools_dir.to_path_buf());
-    if !tools_dir.is_dir() {
-        snapshot.scanned_at = Utc::now().to_rfc3339();
-        return snapshot;
-    }
+    let mut candidates: Vec<Tool> = Vec::new();
+    let mut registered_dirs: BTreeSet<PathBuf> = BTreeSet::new();
 
-    let mut entries = Vec::new();
-    if let Ok(read_dir) = std::fs::read_dir(tools_dir) {
-        for entry in read_dir.flatten() {
-            if let Ok(file_type) = entry.file_type() {
-                if file_type.is_dir() {
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    if name != ".git" && name != ".github" {
-                        entries.push((name, entry.path()));
+    // 1. Entradas registradas em <data_dir>/catalog.json
+    match load_catalog(data_dir) {
+        Ok(catalog) => {
+            for entry in catalog.entries {
+                let canon_dir = dunce::canonicalize(&entry.path).ok();
+                let path_exists = entry.path.is_dir();
+                let resolved_dir = canon_dir.clone().unwrap_or_else(|| entry.path.clone());
+                registered_dirs.insert(resolved_dir.clone());
+                let path_str = entry.path.to_string_lossy().replace('\\', "/");
+
+                match entry.source {
+                    CatalogEntrySource::External => {
+                        let Some(card) = entry.card else {
+                            snapshot.issues.push(ToolIssue::error(
+                                "schema_error",
+                                "entrada externa sem ficha (card) em catalog.json",
+                                Some(entry.id.clone()),
+                                Some(path_str),
+                                Some("$".into()),
+                            ));
+                            continue;
+                        };
+                        let mut warnings = Vec::new();
+                        if !path_exists {
+                            warnings.push(ToolIssue::warning(
+                                "missing_path",
+                                format!("pasta não encontrada: {}", entry.path.display()),
+                                Some(card.id.clone()),
+                                Some(path_str),
+                                None,
+                            ));
+                        }
+                        candidates.push(Tool::from_card(
+                            card,
+                            resolved_dir,
+                            ToolSource::External,
+                            path_exists,
+                            warnings,
+                        ));
+                    }
+                    CatalogEntrySource::Internal => {
+                        if !path_exists {
+                            if let Some(card) = entry.card {
+                                let warnings = vec![ToolIssue::warning(
+                                    "missing_path",
+                                    format!("pasta não encontrada: {}", entry.path.display()),
+                                    Some(card.id.clone()),
+                                    Some(path_str),
+                                    None,
+                                )];
+                                candidates.push(Tool::from_card(
+                                    card,
+                                    resolved_dir,
+                                    ToolSource::Internal,
+                                    false,
+                                    warnings,
+                                ));
+                            } else {
+                                snapshot.issues.push(ToolIssue::warning(
+                                    "missing_path",
+                                    format!("pasta não encontrada: {}", entry.path.display()),
+                                    Some(entry.id.clone()),
+                                    Some(path_str),
+                                    None,
+                                ));
+                            }
+                            continue;
+                        }
+
+                        let manifest_path = resolved_dir.join("jys.json");
+                        if !manifest_path.is_file() {
+                            if let Some(card) = entry.card {
+                                let warnings = vec![ToolIssue::warning(
+                                    "missing_manifest",
+                                    "jys.json não encontrado na pasta; usando ficha externa salva",
+                                    Some(card.id.clone()),
+                                    Some(path_str),
+                                    None,
+                                )];
+                                candidates.push(Tool::from_card(
+                                    card,
+                                    resolved_dir,
+                                    ToolSource::Internal,
+                                    true,
+                                    warnings,
+                                ));
+                            } else {
+                                snapshot.issues.push(ToolIssue::warning(
+                                    "missing_manifest",
+                                    "jys.json não encontrado na pasta cadastrada",
+                                    Some(entry.id.clone()),
+                                    Some(path_str),
+                                    None,
+                                ));
+                            }
+                            continue;
+                        }
+
+                        let manifest_str = manifest_path.to_string_lossy().replace('\\', "/");
+                        let bytes = match std::fs::read(&manifest_path) {
+                            Ok(bytes) => bytes,
+                            Err(err) => {
+                                snapshot.issues.push(ToolIssue::error(
+                                    "read_error",
+                                    format!("falha ao ler jys.json: {err}"),
+                                    Some(entry.id.clone()),
+                                    Some(manifest_str),
+                                    Some("$".into()),
+                                ));
+                                continue;
+                            }
+                        };
+                        match parse_card(&bytes, Some(&manifest_str)) {
+                            Ok(parsed) => {
+                                candidates.push(Tool::from_card(
+                                    parsed.card,
+                                    resolved_dir,
+                                    ToolSource::Internal,
+                                    true,
+                                    parsed.warnings,
+                                ));
+                            }
+                            Err(issues) => snapshot.issues.extend(issues),
+                        }
                     }
                 }
             }
         }
-    }
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
-
-    let mut parsed: Vec<(String, PathBuf, crate::model::Manifest)> = Vec::new();
-    let mut valid_by_folder: BTreeMap<String, Tool> = BTreeMap::new();
-
-    for (folder_name, folder) in &entries {
-        let manifest_path = folder.join("jys.json");
-        if !manifest_path.is_file() {
+        Err(err) => {
             snapshot.issues.push(ToolIssue::error(
-                "missing_manifest",
-                "pasta não contém jys.json",
-                Some(folder_name.clone()),
-                Some(relative_issue_path(tools_dir, folder)),
+                "read_error",
+                format!("falha ao carregar catalog.json: {err}"),
+                None,
+                Some(crate::catalog::catalog_path(data_dir).to_string_lossy().replace('\\', "/")),
                 Some("$".into()),
+            ));
+        }
+    }
+
+    // 2. Auto-descoberta em <workspace>/tools/ (apenas pastas com jys.json)
+    if tools_dir.is_dir() {
+        let mut folders = Vec::new();
+        if let Ok(read_dir) = std::fs::read_dir(tools_dir) {
+            for entry in read_dir.flatten() {
+                if let Ok(file_type) = entry.file_type() {
+                    if file_type.is_dir() {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        if name != ".git" && name != ".github" {
+                            folders.push((name, entry.path()));
+                        }
+                    }
+                }
+            }
+        }
+        folders.sort_by(|a, b| a.0.cmp(&b.0));
+
+        for (folder_name, folder) in folders {
+            let resolved_dir = dunce::canonicalize(&folder).unwrap_or_else(|_| folder.clone());
+            if registered_dirs.contains(&resolved_dir) {
+                continue;
+            }
+            let manifest_path = resolved_dir.join("jys.json");
+            if !manifest_path.is_file() {
+                // Pastas em tools/ sem jys.json não geram erro no catálogo v2.
+                continue;
+            }
+            let rel_path = relative_issue_path(tools_dir, &folder.join("jys.json"));
+            let bytes = match std::fs::read(&manifest_path) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    snapshot.issues.push(ToolIssue::error(
+                        "read_error",
+                        format!("falha ao ler jys.json: {err}"),
+                        Some(folder_name),
+                        Some(rel_path),
+                        Some("$".into()),
+                    ));
+                    continue;
+                }
+            };
+            match parse_card(&bytes, Some(&rel_path)) {
+                Ok(parsed) => {
+                    candidates.push(Tool::from_card(
+                        parsed.card,
+                        resolved_dir,
+                        ToolSource::Workspace,
+                        true,
+                        parsed.warnings,
+                    ));
+                }
+                Err(issues) => snapshot.issues.extend(issues),
+            }
+        }
+    }
+
+    // 3. Detecta ids duplicados entre todas as fontes.
+    let mut id_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for tool in &candidates {
+        *id_counts.entry(tool.id.clone()).or_insert(0) += 1;
+    }
+    let duplicates: BTreeSet<String> = id_counts
+        .into_iter()
+        .filter_map(|(id, count)| (count > 1).then_some(id))
+        .collect();
+
+    for tool in candidates {
+        if duplicates.contains(&tool.id) {
+            snapshot.issues.push(ToolIssue::error(
+                "duplicate_id",
+                format!("o id {:?} está associado a mais de uma ferramenta", tool.id),
+                Some(tool.id.clone()),
+                Some(tool.dir.to_string_lossy().replace('\\', "/")),
+                Some("$.id".into()),
             ));
             continue;
         }
-
-        let bytes = match std::fs::read(&manifest_path) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                snapshot.issues.push(ToolIssue::error(
-                    "read_error",
-                    format!("falha ao ler jys.json: {err}"),
-                    Some(folder_name.clone()),
-                    Some(relative_issue_path(tools_dir, &manifest_path)),
-                    Some("$".into()),
-                ));
-                continue;
-            }
-        };
-        match parse_manifest(&bytes, folder_name) {
-            Ok(manifest) => {
-                parsed.push((folder_name.clone(), folder.clone(), manifest));
-            }
-            Err(issues) => snapshot.issues.extend(issues),
-        }
-    }
-
-    let mut ids: BTreeMap<String, Vec<(String, PathBuf)>> = BTreeMap::new();
-    for (folder_name, folder, manifest) in &parsed {
-        ids.entry(manifest.id.clone())
-            .or_default()
-            .push((folder_name.clone(), folder.clone()));
-    }
-    let duplicate_pairs: Vec<(&str, &str)> = ids
-        .iter()
-        .flat_map(|(id, folders)| {
-            folders
-                .iter()
-                .map(move |(folder, _)| (id.as_str(), folder.as_str()))
-        })
-        .collect();
-    let duplicates: std::collections::BTreeSet<String> =
-        duplicate_ids(&duplicate_pairs).into_iter().collect();
-
-    for (folder_name, folder, manifest) in parsed {
-        if duplicates.contains(&manifest.id) {
-            let issue = ToolIssue::error(
-                "duplicate_id",
-                format!("o id {:?} está associado a mais de uma pasta", manifest.id),
-                Some(manifest.id.clone()),
-                Some(relative_issue_path(tools_dir, &folder)),
-                Some("$.id".into()),
-            );
-            snapshot.issues.push(issue);
-            continue;
-        }
-
-        let fingerprint = match fingerprint_manifest(&manifest) {
-            Ok(fingerprint) => fingerprint,
-            Err(_) => {
-                snapshot.issues.push(ToolIssue::error(
-                    "invalid_json",
-                    "não foi possível calcular o fingerprint do manifesto",
-                    Some(manifest.id.clone()),
-                    Some(relative_issue_path(tools_dir, &folder.join("jys.json"))),
-                    Some("$".into()),
-                ));
-                continue;
-            }
-        };
-
-        let warnings = runtime_warnings(tools_dir, &folder, &folder_name, &manifest);
-        let tool = Tool {
-            id: manifest.id.clone(),
-            name: manifest.name.clone(),
-            description: manifest.description.clone(),
-            version: manifest.version.clone(),
-            category: manifest.category.clone(),
-            users: manifest.users.clone(),
-            requirements: manifest.requirements.clone(),
-            commands: manifest.commands.clone(),
-            permissions: manifest.permissions.clone(),
-            interfaces: manifest.interfaces.clone(),
-            manifest,
-            dir: dunce::canonicalize(&folder).unwrap_or_else(|_| folder.clone()),
-            fingerprint,
-            warnings,
-        };
-        valid_by_folder.insert(folder_name, tool);
-    }
-
-    for (_folder_name, tool) in valid_by_folder {
         snapshot.issues.extend(tool.warnings.clone());
         snapshot.tools.push(tool);
     }
+
     snapshot.tools.sort_by(|a, b| a.id.cmp(&b.id));
     snapshot.scanned_at = Utc::now().to_rfc3339();
     snapshot
 }
 
-/// Hash estável do snapshot para o watcher suprimir eventos redundantes.
+/// Inspeciona uma pasta em modo somente leitura para pré-preencher o diálogo "Adicionar ferramenta".
+pub fn inspect_folder(path: &Path) -> Result<FolderInspection> {
+    let resolved = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let folder_name = resolved
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "ferramenta".to_string());
+
+    if !resolved.is_dir() {
+        return Ok(FolderInspection {
+            path: resolved,
+            folder_name: folder_name.clone(),
+            exists: false,
+            has_manifest: false,
+            manifest_error: None,
+            has_readme: false,
+            has_skill_md: false,
+            suggested_card: ToolCard {
+                schema_version: Some(2),
+                id: to_kebab_case(&folder_name),
+                name: folder_name,
+                tool_type: ToolType::Other,
+                description: None,
+                version: None,
+                status: None,
+                category: None,
+                tags: None,
+                users: None,
+                link: None,
+                notes: None,
+                actions: None,
+            },
+        });
+    }
+
+    let manifest_path = resolved.join("jys.json");
+    let readme_path = resolved.join("README.md");
+    let skill_path = resolved.join("SKILL.md");
+
+    let has_manifest = manifest_path.is_file();
+    let has_readme = readme_path.is_file();
+    let has_skill_md = skill_path.is_file();
+
+    let mut manifest_error = None;
+    let parsed_card = if has_manifest {
+        let src = manifest_path.to_string_lossy().replace('\\', "/");
+        match std::fs::read(&manifest_path) {
+            Ok(bytes) => match parse_card(&bytes, Some(&src)) {
+                Ok(parsed) => Some(parsed.card),
+                Err(issues) => {
+                    manifest_error = Some(
+                        issues
+                            .into_iter()
+                            .map(|i| i.message)
+                            .collect::<Vec<_>>()
+                            .join("; "),
+                    );
+                    None
+                }
+            },
+            Err(err) => {
+                manifest_error = Some(format!("falha ao ler jys.json: {err}"));
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let suggested_card = if let Some(card) = parsed_card {
+        card
+    } else {
+        let doc_path = if has_readme {
+            Some(readme_path)
+        } else if has_skill_md {
+            Some(skill_path)
+        } else {
+            None
+        };
+        let (doc_name, doc_desc) = doc_path
+            .as_deref()
+            .and_then(|p| read_doc_limited(p).ok())
+            .map(|text| extract_title_and_description(&text))
+            .unwrap_or((None, None));
+
+        ToolCard {
+            schema_version: Some(2),
+            id: to_kebab_case(&folder_name),
+            name: doc_name.unwrap_or_else(|| folder_name.clone()),
+            tool_type: if has_skill_md {
+                ToolType::Skill
+            } else {
+                ToolType::Other
+            },
+            description: doc_desc,
+            version: None,
+            status: None,
+            category: None,
+            tags: None,
+            users: None,
+            link: None,
+            notes: None,
+            actions: None,
+        }
+    };
+
+    Ok(FolderInspection {
+        path: resolved,
+        folder_name,
+        exists: true,
+        has_manifest,
+        manifest_error,
+        has_readme,
+        has_skill_md,
+        suggested_card,
+    })
+}
+
+/// Lê a documentação de uma ferramenta: `README.md`, senão `SKILL.md`, senão `tool.notes`, senão vazio.
+pub fn read_doc(tool: &Tool) -> Result<ToolDoc> {
+    if tool.path_exists {
+        let readme = tool.dir.join("README.md");
+        if readme.is_file() {
+            return Ok(ToolDoc {
+                tool_id: tool.id.clone(),
+                source: DocSource::Readme,
+                content: read_doc_limited(&readme)?,
+            });
+        }
+        let skill = tool.dir.join("SKILL.md");
+        if skill.is_file() {
+            return Ok(ToolDoc {
+                tool_id: tool.id.clone(),
+                source: DocSource::Skill,
+                content: read_doc_limited(&skill)?,
+            });
+        }
+    }
+
+    if !tool.notes.trim().is_empty() {
+        return Ok(ToolDoc {
+            tool_id: tool.id.clone(),
+            source: DocSource::Notes,
+            content: tool.notes.clone(),
+        });
+    }
+
+    Ok(ToolDoc {
+        tool_id: tool.id.clone(),
+        source: DocSource::None,
+        content: String::new(),
+    })
+}
+
+/// Hash estável do snapshot usado apenas pelo watcher para suprimir eventos redundantes.
 pub fn snapshot_fingerprint(snapshot: &ToolSnapshot) -> String {
     let mut copy = snapshot.clone();
     copy.scanned_at.clear();
@@ -157,70 +418,8 @@ pub fn snapshot_fingerprint(snapshot: &ToolSnapshot) -> String {
     hex::encode(hasher.finalize())
 }
 
-fn duplicate_ids(ids: &[(&str, &str)]) -> Vec<String> {
-    let mut counts = BTreeMap::<&str, usize>::new();
-    for (id, _folder) in ids {
-        *counts.entry(id).or_insert(0) += 1;
-    }
-    counts
-        .into_iter()
-        .filter_map(|(id, count)| (count > 1).then(|| id.to_string()))
-        .collect()
-}
-
-/// Lê a documentação de uma ferramenta: `README.md`, senão `SKILL.md`, senão um resumo gerado.
-pub fn load_tool_doc(tools_dir: &Path, tool_id: &str) -> Result<ToolDoc> {
-    if !is_valid_tool_id(tool_id) {
-        return Err(CoreError::ToolNotFound(tool_id.to_string()));
-    }
-    let tool_dir = tools_dir.join(tool_id);
-    let base =
-        dunce::canonicalize(tools_dir).map_err(|_| CoreError::ToolNotFound(tool_id.to_string()))?;
-    let tool_dir =
-        dunce::canonicalize(&tool_dir).map_err(|_| CoreError::ToolNotFound(tool_id.to_string()))?;
-    if !tool_dir.starts_with(&base) {
-        return Err(CoreError::ToolNotFound(tool_id.to_string()));
-    }
-    if !tool_dir.is_dir() {
-        return Err(CoreError::ToolNotFound(tool_id.to_string()));
-    }
-
-    if tool_dir.join("README.md").is_file() {
-        let content = read_doc_limited(&tool_dir.join("README.md"))?;
-        return Ok(ToolDoc {
-            tool_id: tool_id.into(),
-            source: DocSource::Readme,
-            content,
-        });
-    }
-    if tool_dir.join("SKILL.md").is_file() {
-        let content = read_doc_limited(&tool_dir.join("SKILL.md"))?;
-        return Ok(ToolDoc {
-            tool_id: tool_id.into(),
-            source: DocSource::Skill,
-            content,
-        });
-    }
-
-    let manifest_path = tool_dir.join("jys.json");
-    let bytes =
-        std::fs::read(&manifest_path).map_err(|_| CoreError::ToolNotFound(tool_id.to_string()))?;
-    let manifest = parse_manifest(&bytes, tool_id)
-        .map_err(|_| CoreError::ToolNotFound(tool_id.to_string()))?;
-    let content = format!(
-        "# {}\n\n{}\n\n- Versão: {}\n- Categoria: {}\n",
-        manifest.name, manifest.description, manifest.version, manifest.category
-    );
-    Ok(ToolDoc {
-        tool_id: tool_id.into(),
-        source: DocSource::Generated,
-        content,
-    })
-}
-
 fn read_doc_limited(path: &Path) -> Result<String> {
     let mut file = std::fs::File::open(path)?;
-    use std::io::Read;
     let mut bytes = vec![0u8; MAX_DOC_BYTES];
     let read = file.read(&mut bytes)?;
     bytes.truncate(read);
@@ -228,8 +427,7 @@ fn read_doc_limited(path: &Path) -> Result<String> {
 }
 
 fn relative_issue_path(tools_dir: &Path, path: &Path) -> String {
-    let relative = path.strip_prefix(tools_dir).ok();
-    if let Some(relative) = relative {
+    if let Ok(relative) = path.strip_prefix(tools_dir) {
         let mut out = PathBuf::from("tools");
         out.push(relative);
         return out.to_string_lossy().replace('\\', "/");
@@ -237,158 +435,240 @@ fn relative_issue_path(tools_dir: &Path, path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-fn has_valid_skill_frontmatter(text: &str) -> bool {
+/// Extrai o primeiro título `# ...` e o primeiro parágrafo de um Markdown (ignorando frontmatter YAML).
+fn extract_title_and_description(text: &str) -> (Option<String>, Option<String>) {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    if !text.starts_with("---") {
-        return false;
+    let mut lines = text.lines().peekable();
+
+    // Ignora frontmatter YAML inicial (`--- ... ---`)
+    if lines.peek().is_some_and(|l| l.trim() == "---") {
+        lines.next();
+        for line in lines.by_ref() {
+            if line.trim() == "---" {
+                break;
+            }
+        }
     }
-    let mut lines = text.lines();
-    if lines.next() != Some("---") {
-        return false;
-    }
-    let mut name = false;
-    let mut description = false;
+
+    let mut title: Option<String> = None;
+    let mut para_lines: Vec<String> = Vec::new();
+    let mut in_code_block = false;
+
     for line in lines {
-        if line == "---" {
-            break;
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_code_block = !in_code_block;
+            continue;
         }
-        if let Some(value) = line.strip_prefix("name:") {
-            name = !value.trim().is_empty();
+        if in_code_block {
+            continue;
         }
-        if let Some(value) = line.strip_prefix("description:") {
-            description = !value.trim().is_empty();
-        }
-    }
-    name && description
-}
-
-fn runtime_warnings(
-    tools_dir: &Path,
-    tool_dir: &Path,
-    folder_name: &str,
-    manifest: &crate::model::Manifest,
-) -> Vec<ToolIssue> {
-    let mut warnings = Vec::new();
-    let tool_path = Some(relative_issue_path(tools_dir, tool_dir));
-
-    if !tool_dir.join("README.md").is_file() && !tool_dir.join("SKILL.md").is_file() {
-        warnings.push(ToolIssue::warning(
-            "missing_docs",
-            "nem README.md nem SKILL.md estão presentes",
-            Some(folder_name.into()),
-            tool_path.clone(),
-            None,
-        ));
-    }
-
-    if let Some(app) = &manifest.interfaces.app {
-        if !is_valid_relative_path(&app.entry, false) {
-            warnings.push(ToolIssue::warning(
-                "missing_app_entry",
-                "app.entry contém um caminho inválido",
-                Some(folder_name.into()),
-                tool_path.clone(),
-                Some("$.interfaces.app.entry".into()),
-            ));
-        } else if safe_join_within(tool_dir, &app.entry, false).is_err() {
-            warnings.push(ToolIssue::warning(
-                "missing_app_entry",
-                "app.entry não existe ou escapa da pasta da ferramenta",
-                Some(folder_name.into()),
-                tool_path.clone(),
-                Some("$.interfaces.app.entry".into()),
-            ));
-        }
-    }
-
-    if let Some(skill) = &manifest.interfaces.skill {
-        if !is_valid_relative_path(&skill.entry, false) {
-            warnings.push(ToolIssue::warning(
-                "missing_skill_entry",
-                "skill.entry contém um caminho inválido",
-                Some(folder_name.into()),
-                tool_path.clone(),
-                Some("$.interfaces.skill.entry".into()),
-            ));
-        } else if safe_join_within(tool_dir, &skill.entry, false).is_err() {
-            warnings.push(ToolIssue::warning(
-                "missing_skill_entry",
-                "skill.entry não existe ou escapa da pasta da ferramenta",
-                Some(folder_name.into()),
-                tool_path.clone(),
-                Some("$.interfaces.skill.entry".into()),
-            ));
-        }
-    }
-
-    if tool_dir.join("SKILL.md").is_file() {
-        if let Ok(bytes) = std::fs::read(tool_dir.join("SKILL.md")) {
-            let mut text = String::from_utf8_lossy(&bytes).into_owned();
-            if text.starts_with('\u{feff}') {
-                text.remove(0);
-            }
-            let text = text.replace("\r\n", "\n").replace('\r', "\n");
-            let frontmatter_valid = has_valid_skill_frontmatter(&text);
-            if !frontmatter_valid {
-                warnings.push(ToolIssue::warning(
-                    "invalid_skill_frontmatter",
-                    "SKILL.md não contém frontmatter reconhecível com name e description",
-                    Some(folder_name.into()),
-                    tool_path.clone(),
-                    None,
-                ));
+        if title.is_none() {
+            if let Some(rest) = trimmed.strip_prefix("# ") {
+                let t = rest.trim();
+                if !t.is_empty() {
+                    title = Some(t.chars().take(100).collect());
+                    continue;
+                }
             }
         }
+        if trimmed.is_empty() {
+            if !para_lines.is_empty() {
+                break;
+            }
+            continue;
+        }
+        if trimmed.starts_with('#') {
+            if !para_lines.is_empty() {
+                break;
+            }
+            continue;
+        }
+        para_lines.push(trimmed.to_string());
     }
 
-    if let Some(os) = TargetOs::current() {
-        if manifest.interfaces.cli.is_some() {
-            let has_run = manifest
-                .commands
-                .for_os(os)
-                .and_then(|commands| commands.run.as_ref())
-                .is_some_and(|argv| !argv.is_empty());
-            if !has_run {
-                warnings.push(ToolIssue::warning(
-                    "unsupported_os",
-                    "interface cli não possui comando run para este sistema operacional",
-                    Some(folder_name.into()),
-                    tool_path.clone(),
-                    Some("$.interfaces.cli".into()),
-                ));
-            }
-        }
-        if manifest.interfaces.mcp.is_some() {
-            let has_mcp = manifest
-                .commands
-                .for_os(os)
-                .and_then(|commands| commands.mcp_or_run())
-                .is_some_and(|argv| !argv.is_empty());
-            if !has_mcp {
-                warnings.push(ToolIssue::warning(
-                    "unsupported_os",
-                    "interface mcp não possui comando efetivo para este sistema operacional",
-                    Some(folder_name.into()),
-                    tool_path.clone(),
-                    Some("$.interfaces.mcp".into()),
-                ));
-            }
-        }
-    }
-    warnings
+    let description = if para_lines.is_empty() {
+        None
+    } else {
+        let joined = para_lines.join(" ");
+        Some(joined.chars().take(500).collect())
+    };
+
+    (title, description)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::duplicate_ids;
+    use super::*;
+    use crate::catalog::{add_entry, CatalogEntry};
+
+    fn card(id: &str, name: &str, tool_type: ToolType) -> ToolCard {
+        ToolCard {
+            schema_version: Some(2),
+            id: id.into(),
+            name: name.into(),
+            tool_type,
+            description: None,
+            version: None,
+            status: None,
+            category: None,
+            tags: None,
+            users: None,
+            link: None,
+            notes: None,
+            actions: None,
+        }
+    }
 
     #[test]
-    fn duplicate_ids_retorna_todos_os_ids_repetidos() {
-        let pairs = [
-            ("mesmo", "pasta-a"),
-            ("mesmo", "pasta-b"),
-            ("unico", "pasta-c"),
-        ];
-        assert_eq!(duplicate_ids(&pairs), vec!["mesmo"]);
+    fn scan_catalog_combina_tools_e_catalog_json_sem_erro_para_pasta_sem_jys() {
+        let workspace = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        let external_tool = tempfile::tempdir().unwrap();
+        let tools_dir = workspace.path().join("tools");
+
+        // Ferramenta no workspace com jys.json v2
+        let ws_tool = tools_dir.join("ws-cli");
+        std::fs::create_dir_all(&ws_tool).unwrap();
+        std::fs::write(
+            ws_tool.join("jys.json"),
+            br#"{"id":"ws-cli","name":"WS CLI","type":"cli"}"#,
+        )
+        .unwrap();
+
+        // Pasta em tools/ SEM jys.json -> não deve gerar erro
+        let empty_dir = tools_dir.join("pasta-solta");
+        std::fs::create_dir_all(&empty_dir).unwrap();
+
+        // Ferramenta externa cadastrada em catalog.json sem jys.json dentro da pasta
+        add_entry(
+            data_dir.path(),
+            CatalogEntry {
+                id: "ext-app".into(),
+                path: external_tool.path().to_path_buf(),
+                source: CatalogEntrySource::External,
+                card: Some(card("ext-app", "Ext App", ToolType::App)),
+            },
+        )
+        .unwrap();
+
+        let snap = scan_catalog(&tools_dir, data_dir.path());
+        assert_eq!(snap.tools.len(), 2);
+        assert!(snap.issues.is_empty());
+        assert_eq!(snap.tools[0].id, "ext-app");
+        assert_eq!(snap.tools[0].source, ToolSource::External);
+        assert_eq!(snap.tools[1].id, "ws-cli");
+        assert_eq!(snap.tools[1].source, ToolSource::Workspace);
+    }
+
+    #[test]
+    fn pasta_ausente_gera_warning_missing_path_sem_quebrar() {
+        let workspace = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        let missing = workspace.path().join("nao-existe");
+
+        add_entry(
+            data_dir.path(),
+            CatalogEntry {
+                id: "sumida".into(),
+                path: missing,
+                source: CatalogEntrySource::External,
+                card: Some(card("sumida", "Sumida", ToolType::Other)),
+            },
+        )
+        .unwrap();
+
+        let snap = scan_catalog(&workspace.path().join("tools"), data_dir.path());
+        assert_eq!(snap.tools.len(), 1);
+        assert!(!snap.tools[0].path_exists);
+        assert!(snap.issues.iter().any(|i| i.code == "missing_path"));
+    }
+
+    #[test]
+    fn duplicate_id_e_reportado_como_erro() {
+        let workspace = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        let tools_dir = workspace.path().join("tools");
+
+        let a = tools_dir.join("pasta-a");
+        let b = tools_dir.join("pasta-b");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(
+            a.join("jys.json"),
+            br#"{"id":"dup-id","name":"Dup A","type":"cli"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            b.join("jys.json"),
+            br#"{"id":"dup-id","name":"Dup B","type":"cli"}"#,
+        )
+        .unwrap();
+
+        let snap = scan_catalog(&tools_dir, data_dir.path());
+        assert!(snap.tools.is_empty());
+        assert!(snap.issues.iter().any(|i| i.code == "duplicate_id"));
+    }
+
+    #[test]
+    fn inspect_folder_sugere_campos_a_partir_de_readme_e_skill() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("README.md"),
+            b"# Meu Script Legal\n\nAutomatiza tarefas locais com facilidade.\n\nMais detalhes.",
+        )
+        .unwrap();
+
+        let insp = inspect_folder(dir.path()).unwrap();
+        assert!(insp.exists);
+        assert!(!insp.has_manifest);
+        assert!(insp.has_readme);
+        assert!(!insp.has_skill_md);
+        assert_eq!(insp.suggested_card.name, "Meu Script Legal");
+        assert_eq!(
+            insp.suggested_card.description.as_deref(),
+            Some("Automatiza tarefas locais com facilidade.")
+        );
+        assert_eq!(insp.suggested_card.tool_type, ToolType::Other);
+
+        let skill_dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            skill_dir.path().join("SKILL.md"),
+            b"---\nname: resumo\ndescription: Resume docs\n---\n\n# Resumo\n\nSkill para resumir arquivos.\n",
+        )
+        .unwrap();
+        let skill_insp = inspect_folder(skill_dir.path()).unwrap();
+        assert!(skill_insp.has_skill_md);
+        assert_eq!(skill_insp.suggested_card.tool_type, ToolType::Skill);
+        assert_eq!(skill_insp.suggested_card.name, "Resumo");
+    }
+
+    #[test]
+    fn read_doc_respeita_ordem_readme_skill_notes_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = Tool::from_card(
+            card("doc-tool", "Doc Tool", ToolType::Other),
+            dir.path().to_path_buf(),
+            ToolSource::External,
+            true,
+            Vec::new(),
+        );
+
+        assert_eq!(read_doc(&t).unwrap().source, DocSource::None);
+
+        t.notes = "Notas internas".into();
+        let doc = read_doc(&t).unwrap();
+        assert_eq!(doc.source, DocSource::Notes);
+        assert_eq!(doc.content, "Notas internas");
+
+        std::fs::write(dir.path().join("SKILL.md"), b"Skill content").unwrap();
+        let doc = read_doc(&t).unwrap();
+        assert_eq!(doc.source, DocSource::Skill);
+        assert_eq!(doc.content, "Skill content");
+
+        std::fs::write(dir.path().join("README.md"), b"Readme content").unwrap();
+        let doc = read_doc(&t).unwrap();
+        assert_eq!(doc.source, DocSource::Readme);
+        assert_eq!(doc.content, "Readme content");
     }
 }

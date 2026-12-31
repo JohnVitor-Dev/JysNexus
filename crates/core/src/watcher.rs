@@ -1,4 +1,5 @@
-//! Observação de `tools/` com debounce (T1). Contrato: `docs/arquitetura.md` §4.2.
+//! Observação de `tools/` e de `.jysnexus/organization.json` com debounce.
+//! Contrato: `docs/arquitetura.md` §4.3.
 
 use crate::error::{CoreError, Result};
 use notify::{EventKind, RecursiveMode, Watcher};
@@ -16,6 +17,14 @@ pub struct WatcherHandle {
 }
 
 impl WatcherHandle {
+    /// Cria um handle inativo (usado quando `tools_dir` ainda não existe).
+    pub fn noop() -> Self {
+        Self {
+            stopped: Arc::new(AtomicBool::new(true)),
+            thread: None,
+        }
+    }
+
     /// Encerra a observação e aguarda a thread terminar.
     pub fn stop(&mut self) {
         if self.stopped.swap(true, Ordering::AcqRel) {
@@ -33,10 +42,10 @@ impl Drop for WatcherHandle {
     }
 }
 
-/// Inicia a observação recursiva de `tools_dir` com debounce e callback `on_change`.
+/// Inicia a observação recursiva de `tools_dir` (se existir) com debounce e callback `on_change`.
 ///
-/// O callback roda na thread do watcher, após o debounce, e deve ser rápido (ex.: enviar
-/// um sinal para um canal). O handle precisa continuar vivo enquanto a observação existir.
+/// Não falha caso `tools_dir` ainda não exista. O callback roda na thread do watcher,
+/// após o debounce, e deve ser rápido.
 pub fn spawn_watcher<F>(tools_dir: &Path, debounce: Duration, on_change: F) -> Result<WatcherHandle>
 where
     F: Fn() + Send + 'static,
@@ -45,13 +54,17 @@ where
     let parent = tools_dir
         .parent()
         .map(Path::to_path_buf)
-        .filter(|path| path.is_dir())
-        .ok_or_else(|| {
-            CoreError::Internal(format!(
-                "diretório pai não disponível para observar: {}",
-                tools_dir.display()
-            ))
-        })?;
+        .filter(|path| path.is_dir());
+
+    let Some(parent) = parent else {
+        if !tools_dir.is_dir() {
+            return Ok(WatcherHandle::noop());
+        }
+        return Err(CoreError::Internal(format!(
+            "diretório pai não disponível para observar: {}",
+            tools_dir.display()
+        )));
+    };
 
     let (tx_for_notify, rx_for_notify) = mpsc::channel::<notify::Event>();
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
@@ -67,11 +80,7 @@ where
         )));
     }
     if tools_dir.is_dir() {
-        if let Err(err) = watcher.watch(&tools_dir, RecursiveMode::Recursive) {
-            return Err(CoreError::Internal(format!(
-                "não foi possível observar tools/: {err}"
-            )));
-        }
+        let _ = watcher.watch(&tools_dir, RecursiveMode::Recursive);
     }
 
     let stopped = Arc::new(AtomicBool::new(false));
@@ -122,7 +131,7 @@ where
     let workspace_dir = workspace_dir.to_path_buf();
     if !workspace_dir.is_dir() {
         return Err(CoreError::Internal(format!(
-            "diret�rio do workspace indispon�vel para observar: {}",
+            "diretório do workspace indisponível para observar: {}",
             workspace_dir.display()
         )));
     }
@@ -134,11 +143,11 @@ where
             let _ = tx.send(event);
         }
     })
-    .map_err(|err| CoreError::Internal(format!("n�o foi poss�vel iniciar watcher: {err}")))?;
+    .map_err(|err| CoreError::Internal(format!("não foi possível iniciar watcher: {err}")))?;
     watcher
         .watch(&workspace_dir, RecursiveMode::NonRecursive)
         .map_err(|err| {
-            CoreError::Internal(format!("n�o foi poss�vel observar o workspace: {err}"))
+            CoreError::Internal(format!("não foi possível observar o workspace: {err}"))
         })?;
     if dir.is_dir() {
         let _ = watcher.watch(&dir, RecursiveMode::NonRecursive);
@@ -204,7 +213,7 @@ fn event_is_relevant(event: &notify::Event, tools_dir: &Path) -> bool {
         if path
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| name.ends_with(".tmp") || name.ends_with("~"))
+            .is_some_and(|name| name.ends_with(".tmp") || name.ends_with('~'))
         {
             continue;
         }

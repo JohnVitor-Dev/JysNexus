@@ -1,35 +1,42 @@
-//! Parse e validação do `jys.json` (T1). Contrato: `docs/jys-json.md` e `docs/jys.schema.json`.
+//! Parse e validação leve da ficha `jys.json` v2 e leitura tolerante de v1 legado.
+//! Contrato: `docs/jys-json.md` e `docs/jys.schema.json`.
 
 use crate::error::{CoreError, Result};
-use crate::model::{ArgKind, ArgValue, CliInterface, Manifest, ToolIssue};
-use crate::paths::is_valid_relative_path;
+use crate::model::{
+    McpAction, OpenAction, RunAction, SkillAction, TargetOs, ToolActions, ToolCard, ToolIssue,
+    ToolStatus, ToolType, UserType,
+};
 use crate::paths::is_valid_tool_id;
-use regex::Regex;
-use serde_json::Value;
-use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use serde_json::{Map, Value};
 
-/// Limite do arquivo `jys.json` em bytes.
+/// Limite do arquivo `jys.json` em bytes (256 KiB).
 pub const MAX_MANIFEST_BYTES: usize = 256 * 1024;
+/// Limite de notas livres em Markdown (64 KiB).
+pub const MAX_NOTES_BYTES: usize = 64 * 1024;
 
-/// Parse + validação completa do manifesto.
+/// Resultado do parse de uma ficha, incluindo avisos não impeditivos (ex.: `legacy_schema_v1`).
+#[derive(Debug, Clone)]
+pub struct ParsedCard {
+    pub card: ToolCard,
+    pub warnings: Vec<ToolIssue>,
+}
+
+/// Faz parse e validação leve de uma ficha `jys.json` (v2 ou legado v1 convertido em memória).
 ///
-/// Retorna todos os erros encontrados (nunca apenas o primeiro). Warnings de runtime
-/// (arquivos ausentes, SO atual) são responsabilidade de `discovery`.
-pub fn parse_manifest(
+/// Nunca entra em pânico; erros são devolvidos como lista de `ToolIssue`.
+pub fn parse_card(
     bytes: &[u8],
-    folder_name: &str,
-) -> std::result::Result<Manifest, Vec<ToolIssue>> {
-    let tool_id = folder_name.to_string();
-    let path = Some(format!("tools/{folder_name}/jys.json"));
-    let mut issues: Vec<ToolIssue> = Vec::new();
+    source_path: Option<&str>,
+) -> std::result::Result<ParsedCard, Vec<ToolIssue>> {
+    let path_opt = source_path.map(str::to_string);
+    let mut issues = Vec::new();
 
     if bytes.len() > MAX_MANIFEST_BYTES {
         issues.push(ToolIssue::error(
             "manifest_too_large",
-            format!("manifesto excede o limite de {} bytes", MAX_MANIFEST_BYTES),
-            Some(tool_id),
-            path,
+            format!("ficha excede o limite de {} bytes", MAX_MANIFEST_BYTES),
+            None,
+            path_opt,
             Some("$".into()),
         ));
         return Err(issues);
@@ -40,1150 +47,965 @@ pub fn parse_manifest(
         Err(_) => {
             issues.push(ToolIssue::error(
                 "invalid_json",
-                "manifesto não está em UTF-8 válido",
-                Some(tool_id),
-                path,
+                "ficha não está em UTF-8 válido",
+                None,
+                path_opt,
                 Some("$".into()),
             ));
             return Err(issues);
         }
     };
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+
     let value: Value = match serde_json::from_str(text) {
         Ok(value) => value,
         Err(err) => {
             issues.push(ToolIssue::error(
                 "invalid_json",
                 format!("JSON inválido: {err}"),
-                Some(tool_id),
-                path,
+                None,
+                path_opt,
                 Some("$".into()),
             ));
             return Err(issues);
         }
     };
 
-    validate_manifest_value(&value, folder_name, &path, &mut issues);
+    let Some(root) = value.as_object() else {
+        issues.push(ToolIssue::error(
+            "schema_error",
+            "a ficha deve ser um objeto JSON",
+            None,
+            path_opt,
+            Some("$".into()),
+        ));
+        return Err(issues);
+    };
 
-    match serde_json::from_value::<Manifest>(value) {
-        Ok(manifest) => {
-            if issues.is_empty() {
-                Ok(manifest)
-            } else {
-                Err(issues)
+    // Compatibilidade tolerante com schemaVersion: 1 legado.
+    if root.get("schemaVersion").and_then(Value::as_u64) == Some(1) {
+        return convert_legacy_v1(root, source_path);
+    }
+
+    let tool_id = root.get("id").and_then(Value::as_str).map(str::to_string);
+    validate_card_value(root, tool_id.as_deref(), &path_opt, &mut issues);
+
+    if !issues.is_empty() {
+        return Err(issues);
+    }
+
+    match serde_json::from_value::<ToolCard>(value) {
+        Ok(mut card) => {
+            if card.schema_version.is_none() {
+                card.schema_version = Some(2);
             }
+            Ok(ParsedCard {
+                card,
+                warnings: Vec::new(),
+            })
         }
         Err(err) => {
-            if !issues.iter().any(|issue| issue.code == "schema_error") {
-                issues.push(ToolIssue::error(
-                    "schema_error",
-                    format!("manifesto não corresponde ao schema v1: {err}"),
-                    Some(tool_id),
-                    path,
-                    Some("$".into()),
-                ));
-            }
+            issues.push(ToolIssue::error(
+                "schema_error",
+                format!("ficha não corresponde ao esquema v2: {err}"),
+                tool_id,
+                path_opt,
+                Some("$".into()),
+            ));
             Err(issues)
         }
     }
 }
 
-/// JSON canônico usado para o fingerprint (serialização determinística do manifesto validado).
-pub fn canonical_manifest_json(manifest: &Manifest) -> Result<String> {
-    let mut value = serde_json::to_value(manifest).map_err(|err| CoreError::Json(err))?;
-    sort_json_keys(&mut value);
-    serde_json::to_string(&value).map_err(CoreError::from)
-}
-
-/// SHA-256 em hex minúsculo do JSON canônico do manifesto.
-pub fn fingerprint_manifest(manifest: &Manifest) -> Result<String> {
-    let canonical = canonical_manifest_json(manifest)?;
-    let mut hasher = Sha256::new();
-    hasher.update(canonical.as_bytes());
-    Ok(hex::encode(hasher.finalize()))
-}
-
-/// Monta os argumentos adicionais da interface CLI a partir dos valores do formulário.
-///
-/// Regras em `docs/jys-json.md` (flags, posicionais, defaults, obrigatórios, booleanos).
-pub fn build_cli_args(
-    cli: &CliInterface,
-    values: &BTreeMap<String, ArgValue>,
-) -> Result<Vec<String>> {
-    let mut args = Vec::new();
-    for spec in &cli.args {
-        let provided = values.get(&spec.name);
-        let value = provided.or(spec.default.as_ref());
-
-        match spec.kind {
-            ArgKind::String => {
-                let text = match value {
-                    Some(ArgValue::String(text)) => text.clone(),
-                    Some(ArgValue::Bool(_)) => {
-                        return Err(CoreError::InvalidArgs(format!(
-                            "argumento {:?} espera uma string",
-                            spec.name
-                        )));
-                    }
-                    None => String::new(),
-                };
-                if spec.required && text.is_empty() {
-                    return Err(CoreError::InvalidArgs(format!(
-                        "argumento obrigatório ausente ou vazio: {}",
-                        spec.name
-                    )));
-                }
-                if text.is_empty() {
-                    continue;
-                }
-                if text.contains('\0') {
-                    return Err(CoreError::InvalidArgs(format!(
-                        "argumento contém NUL: {}",
-                        spec.name
-                    )));
-                }
-                if let Some(flag) = &spec.flag {
-                    args.push(flag.clone());
-                    args.push(text);
-                } else {
-                    args.push(text);
-                }
-            }
-            ArgKind::Boolean => {
-                if spec.flag.is_none() {
-                    return Err(CoreError::InvalidArgs(format!(
-                        "argumento booleano posicional inválido: {}",
-                        spec.name
-                    )));
-                }
-                let enabled = match value {
-                    Some(ArgValue::Bool(enabled)) => *enabled,
-                    Some(ArgValue::String(_)) => {
-                        return Err(CoreError::InvalidArgs(format!(
-                            "argumento {:?} espera um booleano",
-                            spec.name
-                        )));
-                    }
-                    None => false,
-                };
-                if enabled {
-                    args.push(spec.flag.clone().expect("flag checked"));
-                }
-            }
+/// Valida um `ToolCard` já desserializado (ex.: recebido da UI em `add_tool` / `update_tool_card`).
+pub fn validate_card(card: &ToolCard, source_path: Option<&str>) -> Vec<ToolIssue> {
+    let path_opt = source_path.map(str::to_string);
+    let mut issues = Vec::new();
+    match serde_json::to_value(card) {
+        Ok(Value::Object(map)) => {
+            validate_card_value(&map, Some(&card.id), &path_opt, &mut issues);
+        }
+        _ => {
+            issues.push(ToolIssue::error(
+                "schema_error",
+                "ficha inválida",
+                Some(card.id.clone()),
+                path_opt,
+                Some("$".into()),
+            ));
         }
     }
-    validate_cli_tokens(&args)?;
-    Ok(args)
+    issues
 }
 
-/// Validação estrutural/comportamental de um `argv` de comando (sem resolver o executável).
-pub fn validate_argv(argv: &[String]) -> std::result::Result<(), CoreError> {
+/// Validação estrutural de um `argv` de comando (sem resolver o executável).
+pub fn validate_argv(argv: &[String]) -> Result<()> {
     if argv.is_empty() || argv.len() > 64 {
         return Err(CoreError::InvalidArgs(
             "argv deve conter entre 1 e 64 tokens".into(),
         ));
     }
     for (index, token) in argv.iter().enumerate() {
-        if token.is_empty() || token.chars().count() > 1024 {
+        if token.is_empty() || token.chars().count() > 1024 || token.contains('\0') {
             return Err(CoreError::InvalidArgs(format!(
                 "token de argv inválido na posição {index}"
             )));
         }
-        if index == 0 && (token.is_empty() || token.contains('\0')) {
-            return Err(CoreError::InvalidArgs(
-                "argv[0] não pode ser vazio nem conter NUL".into(),
-            ));
-        }
-        if token.contains('\0') {
-            return Err(CoreError::InvalidArgs(format!(
-                "token de argv contém NUL na posição {index}"
-            )));
-        }
     }
     Ok(())
 }
 
-fn sort_json_keys(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            let old = std::mem::take(map);
-            let mut entries: Vec<_> = old.into_iter().collect();
-            entries.sort_by(|a, b| a.0.cmp(&b.0));
-            let mut sorted = serde_json::Map::new();
-            for (key, mut child) in entries {
-                sort_json_keys(&mut child);
-                sorted.insert(key, child);
-            }
-            *map = sorted;
-        }
-        Value::Array(items) => {
-            for item in items {
-                sort_json_keys(item);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn validate_cli_tokens(tokens: &[String]) -> Result<()> {
-    for (index, token) in tokens.iter().enumerate() {
-        if token.is_empty() || token.chars().count() > 1024 || token.contains('\0') {
-            return Err(CoreError::InvalidArgs(format!(
-                "valor CLI inválido na posição {index}"
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn schema_issue(
+fn schema_error(
     issues: &mut Vec<ToolIssue>,
-    tool_id: &str,
+    tool_id: Option<&str>,
     path: &Option<String>,
     json_path: &str,
-    message: &str,
+    message: impl Into<String>,
 ) {
     issues.push(ToolIssue::error(
         "schema_error",
         message,
-        Some(tool_id.into()),
+        tool_id.map(str::to_string),
         path.clone(),
         Some(json_path.into()),
     ));
 }
 
-fn validate_manifest_value(
-    root: &Value,
-    folder_name: &str,
+fn validate_card_value(
+    root: &Map<String, Value>,
+    tool_id: Option<&str>,
     path: &Option<String>,
     issues: &mut Vec<ToolIssue>,
 ) {
-    let Some(root) = root.as_object() else {
-        schema_issue(
-            issues,
-            folder_name,
-            path,
-            "$",
-            "o manifesto deve ser um objeto",
-        );
-        return;
-    };
-
-    let allowed = [
-        "schemaVersion",
-        "id",
-        "name",
-        "description",
-        "version",
-        "category",
-        "users",
-        "requirements",
-        "commands",
-        "permissions",
-        "interfaces",
-    ];
-    for key in root.keys() {
-        if !allowed.contains(&key.as_str()) {
-            issues.push(ToolIssue::error(
-                "schema_error",
-                format!("campo desconhecido: {key}"),
-                Some(folder_name.into()),
-                path.clone(),
-                Some(format!("$.{key}")),
-            ));
-        }
-    }
-
-    for key in allowed {
-        if !root.contains_key(key) {
-            schema_issue(
+    // Campos desconhecidos são permitidos intencionalmente.
+    if let Some(version) = root.get("schemaVersion") {
+        if !version.is_u64() {
+            schema_error(
                 issues,
-                folder_name,
-                path,
-                &format!("$.{key}"),
-                &format!("campo obrigatório ausente: {key}"),
-            );
-        }
-    }
-
-    if let Some(value) = root.get("schemaVersion") {
-        match value.as_u64() {
-            Some(1) => {}
-            Some(_) => issues.push(ToolIssue::error(
-                "unsupported_schema_version",
-                "schemaVersion deve ser 1",
-                Some(folder_name.into()),
-                path.clone(),
-                Some("$.schemaVersion".into()),
-            )),
-            None => schema_issue(
-                issues,
-                folder_name,
+                tool_id,
                 path,
                 "$.schemaVersion",
-                "schemaVersion deve ser um inteiro",
+                "schemaVersion deve ser um inteiro positivo",
+            );
+        }
+    }
+
+    // Obrigatório: id
+    match root.get("id") {
+        Some(Value::String(id)) => {
+            if !is_valid_tool_id(id) {
+                schema_error(
+                    issues,
+                    tool_id,
+                    path,
+                    "$.id",
+                    "id deve usar kebab-case (a-z, 0-9, hífen) e ter 2–64 caracteres",
+                );
+            }
+        }
+        Some(_) => schema_error(issues, tool_id, path, "$.id", "id deve ser uma string"),
+        None => schema_error(
+            issues,
+            tool_id,
+            path,
+            "$.id",
+            "campo obrigatório ausente: id",
+        ),
+    }
+
+    // Obrigatório: name
+    match root.get("name") {
+        Some(Value::String(name)) => {
+            let trimmed = name.trim();
+            let count = trimmed.chars().count();
+            if count == 0 || name.chars().count() > 100 {
+                schema_error(
+                    issues,
+                    tool_id,
+                    path,
+                    "$.name",
+                    "name deve ter entre 1 e 100 caracteres",
+                );
+            }
+        }
+        Some(_) => schema_error(issues, tool_id, path, "$.name", "name deve ser uma string"),
+        None => schema_error(
+            issues,
+            tool_id,
+            path,
+            "$.name",
+            "campo obrigatório ausente: name",
+        ),
+    }
+
+    // Obrigatório: type
+    match root.get("type") {
+        Some(Value::String(t)) => {
+            if !matches!(t.as_str(), "app" | "cli" | "mcp" | "skill" | "other") {
+                schema_error(
+                    issues,
+                    tool_id,
+                    path,
+                    "$.type",
+                    "type deve ser app, cli, mcp, skill ou other",
+                );
+            }
+        }
+        Some(_) => schema_error(issues, tool_id, path, "$.type", "type deve ser uma string"),
+        None => schema_error(
+            issues,
+            tool_id,
+            path,
+            "$.type",
+            "campo obrigatório ausente: type",
+        ),
+    }
+
+    // Opcionais: strings livres
+    validate_opt_string(root, "description", 500, tool_id, path, issues);
+    validate_opt_string(root, "version", 64, tool_id, path, issues);
+    validate_opt_string(root, "category", 64, tool_id, path, issues);
+    validate_opt_string(root, "link", 512, tool_id, path, issues);
+
+    if let Some(notes) = root.get("notes") {
+        match notes.as_str() {
+            Some(text) if text.len() <= MAX_NOTES_BYTES => {}
+            Some(_) => schema_error(
+                issues,
+                tool_id,
+                path,
+                "$.notes",
+                format!("notes excede o limite de {} bytes", MAX_NOTES_BYTES),
+            ),
+            None => schema_error(
+                issues,
+                tool_id,
+                path,
+                "$.notes",
+                "notes deve ser uma string",
             ),
         }
     }
 
-    if let Some(Value::String(id)) = root.get("id") {
-        if !is_valid_tool_id(id) {
-            schema_issue(
+    if let Some(status) = root.get("status") {
+        match status.as_str() {
+            Some("idea" | "development" | "ready" | "archived") => {}
+            _ => schema_error(
                 issues,
-                folder_name,
+                tool_id,
                 path,
-                "$.id",
-                "id deve usar kebab-case e ter 2–48 caracteres",
-            );
-        }
-        if id != folder_name {
-            issues.push(ToolIssue::error(
-                "id_mismatch",
-                format!("id {id:?} difere da pasta {folder_name:?}"),
-                Some(folder_name.into()),
-                path.clone(),
-                Some("$.id".into()),
-            ));
-        }
-    } else if root.contains_key("id") {
-        schema_issue(issues, folder_name, path, "$.id", "id deve ser uma string");
-    }
-
-    validate_bounded_string(root, "name", 1, 80, folder_name, path, issues);
-    validate_bounded_string(root, "description", 1, 280, folder_name, path, issues);
-    validate_bounded_string(root, "category", 2, 48, folder_name, path, issues);
-    if let Some(Value::String(category)) = root.get("category") {
-        if !is_valid_tool_id(category) {
-            schema_issue(
-                issues,
-                folder_name,
-                path,
-                "$.category",
-                "category deve usar kebab-case e ter 2–48 caracteres",
-            );
+                "$.status",
+                "status deve ser idea, development, ready ou archived",
+            ),
         }
     }
 
-    if let Some(Value::String(version)) = root.get("version") {
-        let semver = Regex::new(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$")
-            .expect("regex estático válido");
-        if !semver.is_match(version) {
-            schema_issue(
-                issues,
-                folder_name,
-                path,
-                "$.version",
-                "version deve usar SemVer 2.0.0",
-            );
-        }
-    } else if root.contains_key("version") {
-        schema_issue(
-            issues,
-            folder_name,
-            path,
-            "$.version",
-            "version deve ser uma string",
-        );
-    }
-
-    validate_users(root, folder_name, path, issues);
-    validate_requirements(root, folder_name, path, issues);
-    validate_permissions(root, folder_name, path, issues);
-    validate_commands(root, folder_name, path, issues);
-    validate_interfaces(root, folder_name, path, issues);
-}
-
-fn validate_bounded_string(
-    root: &serde_json::Map<String, Value>,
-    key: &str,
-    min: usize,
-    max: usize,
-    folder_name: &str,
-    path: &Option<String>,
-    issues: &mut Vec<ToolIssue>,
-) {
-    match root.get(key) {
-        Some(Value::String(value))
-            if value.chars().count() >= min && value.chars().count() <= max => {}
-        Some(Value::String(_)) => schema_issue(
-            issues,
-            folder_name,
-            path,
-            &format!("$.{key}"),
-            &format!("{key} deve ter entre {min} e {max} caracteres"),
-        ),
-        Some(_) => schema_issue(
-            issues,
-            folder_name,
-            path,
-            &format!("$.{key}"),
-            &format!("{key} deve ser uma string"),
-        ),
-        None => {}
-    }
-}
-
-fn validate_users(
-    root: &serde_json::Map<String, Value>,
-    folder_name: &str,
-    path: &Option<String>,
-    issues: &mut Vec<ToolIssue>,
-) {
-    match root.get("users") {
-        Some(Value::Array(users)) => {
-            if !(1..=2).contains(&users.len()) {
-                schema_issue(
-                    issues,
-                    folder_name,
-                    path,
-                    "$.users",
-                    "users deve ter 1 ou 2 itens",
-                );
-            }
-            let mut seen = std::collections::BTreeSet::new();
-            for (index, user) in users.iter().enumerate() {
-                let json_path = format!("$.users[{index}]");
-                match user.as_str() {
-                    Some("human") | Some("agent") => {
-                        if !seen.insert(user.as_str().unwrap_or_default().to_string()) {
-                            schema_issue(
-                                issues,
-                                folder_name,
-                                path,
-                                &json_path,
-                                "users não pode conter itens repetidos",
-                            );
-                        }
-                    }
-                    Some(_) => schema_issue(
+    if let Some(tags) = root.get("tags") {
+        match tags.as_array() {
+            Some(items) => {
+                if items.len() > 32 {
+                    schema_error(
                         issues,
-                        folder_name,
+                        tool_id,
                         path,
-                        &json_path,
-                        "usuário inválido; use human ou agent",
-                    ),
-                    None => schema_issue(
-                        issues,
-                        folder_name,
-                        path,
-                        &json_path,
-                        "usuário deve ser uma string",
-                    ),
-                }
-            }
-        }
-        Some(_) => schema_issue(
-            issues,
-            folder_name,
-            path,
-            "$.users",
-            "users deve ser um array",
-        ),
-        None => {}
-    }
-}
-
-fn validate_requirements(
-    root: &serde_json::Map<String, Value>,
-    folder_name: &str,
-    path: &Option<String>,
-    issues: &mut Vec<ToolIssue>,
-) {
-    match root.get("requirements") {
-        Some(Value::Array(values)) => {
-            if values.len() > 20 {
-                schema_issue(
-                    issues,
-                    folder_name,
-                    path,
-                    "$.requirements",
-                    "requirements pode ter até 20 itens",
-                );
-            }
-            let mut seen = std::collections::BTreeSet::new();
-            for (index, value) in values.iter().enumerate() {
-                let json_path = format!("$.requirements[{index}]");
-                match value.as_str() {
-                    Some(text) if (1..=120).contains(&text.chars().count()) => {
-                        if !seen.insert(text) {
-                            schema_issue(
-                                issues,
-                                folder_name,
-                                path,
-                                &json_path,
-                                "requirements não pode conter itens repetidos",
-                            );
-                        }
-                    }
-                    Some(_) => schema_issue(
-                        issues,
-                        folder_name,
-                        path,
-                        &json_path,
-                        "requirement deve ter 1–120 caracteres",
-                    ),
-                    None => schema_issue(
-                        issues,
-                        folder_name,
-                        path,
-                        &json_path,
-                        "requirement deve ser uma string",
-                    ),
-                }
-            }
-        }
-        Some(_) => schema_issue(
-            issues,
-            folder_name,
-            path,
-            "$.requirements",
-            "requirements deve ser um array",
-        ),
-        None => {}
-    }
-}
-
-fn validate_permissions(
-    root: &serde_json::Map<String, Value>,
-    folder_name: &str,
-    path: &Option<String>,
-    issues: &mut Vec<ToolIssue>,
-) {
-    match root.get("permissions") {
-        Some(Value::Array(values)) => {
-            if values.len() > 12 {
-                schema_issue(
-                    issues,
-                    folder_name,
-                    path,
-                    "$.permissions",
-                    "permissions pode ter até 12 itens",
-                );
-            }
-            let allowed = [
-                "filesystem:read",
-                "filesystem:write",
-                "network",
-                "process:spawn",
-                "environment:read",
-                "clipboard",
-            ];
-            let mut seen = std::collections::BTreeSet::new();
-            for (index, value) in values.iter().enumerate() {
-                let json_path = format!("$.permissions[{index}]");
-                match value.as_str() {
-                    Some(permission) if allowed.contains(&permission) => {
-                        if !seen.insert(permission) {
-                            schema_issue(
-                                issues,
-                                folder_name,
-                                path,
-                                &json_path,
-                                "permissions não pode conter itens repetidos",
-                            );
-                        }
-                    }
-                    Some(_) => {
-                        schema_issue(issues, folder_name, path, &json_path, "permissão inválida")
-                    }
-                    None => schema_issue(
-                        issues,
-                        folder_name,
-                        path,
-                        &json_path,
-                        "permissão deve ser uma string",
-                    ),
-                }
-            }
-        }
-        Some(_) => schema_issue(
-            issues,
-            folder_name,
-            path,
-            "$.permissions",
-            "permissions deve ser um array",
-        ),
-        None => {}
-    }
-}
-
-fn validate_argv_value(
-    value: &Value,
-    json_path: &str,
-    folder_name: &str,
-    path: &Option<String>,
-    issues: &mut Vec<ToolIssue>,
-) -> bool {
-    let Some(argv) = value.as_array() else {
-        schema_issue(
-            issues,
-            folder_name,
-            path,
-            json_path,
-            "argv deve ser um array",
-        );
-        return false;
-    };
-    if argv.is_empty() || argv.len() > 64 {
-        schema_issue(
-            issues,
-            folder_name,
-            path,
-            json_path,
-            "argv deve ter entre 1 e 64 itens",
-        );
-        return false;
-    }
-    let mut valid = true;
-    for (index, token) in argv.iter().enumerate() {
-        match token.as_str() {
-            Some(text)
-                if !text.is_empty() && text.chars().count() <= 1024 && !text.contains('\0') => {}
-            Some(_) => {
-                schema_issue(
-                    issues,
-                    folder_name,
-                    path,
-                    &format!("{json_path}[{index}]"),
-                    "token deve ter 1–1024 caracteres e não conter NUL",
-                );
-                valid = false;
-            }
-            None => {
-                schema_issue(
-                    issues,
-                    folder_name,
-                    path,
-                    &format!("{json_path}[{index}]"),
-                    "token argv deve ser uma string",
-                );
-                valid = false;
-            }
-        }
-    }
-    valid
-}
-
-fn validate_commands(
-    root: &serde_json::Map<String, Value>,
-    folder_name: &str,
-    path: &Option<String>,
-    issues: &mut Vec<ToolIssue>,
-) {
-    let Some(commands) = root.get("commands") else {
-        return;
-    };
-    let Some(commands) = commands.as_object() else {
-        schema_issue(
-            issues,
-            folder_name,
-            path,
-            "$.commands",
-            "commands deve ser um objeto",
-        );
-        return;
-    };
-    for key in commands.keys() {
-        if key != "windows" && key != "linux" {
-            issues.push(ToolIssue::error(
-                "schema_error",
-                format!("campo desconhecido em commands: {key}"),
-                Some(folder_name.into()),
-                path.clone(),
-                Some(format!("$.commands.{key}")),
-            ));
-        }
-    }
-
-    for os in ["windows", "linux"] {
-        if let Some(value) = commands.get(os) {
-            let Some(os_commands) = value.as_object() else {
-                schema_issue(
-                    issues,
-                    folder_name,
-                    path,
-                    &format!("$.commands.{os}"),
-                    "comandos do SO devem ser um objeto",
-                );
-                continue;
-            };
-            for key in os_commands.keys() {
-                if !["run", "mcp", "cwd"].contains(&key.as_str()) {
-                    issues.push(ToolIssue::error(
-                        "schema_error",
-                        format!("campo desconhecido em commands.{os}: {key}"),
-                        Some(folder_name.into()),
-                        path.clone(),
-                        Some(format!("$.commands.{os}.{key}")),
-                    ));
-                }
-            }
-            if os_commands.get("run").is_none() && os_commands.get("mcp").is_none() {
-                schema_issue(
-                    issues,
-                    folder_name,
-                    path,
-                    &format!("$.commands.{os}"),
-                    "comandos do SO exigem run ou mcp",
-                );
-            }
-            if let Some(run) = os_commands.get("run") {
-                validate_argv_value(
-                    run,
-                    &format!("$.commands.{os}.run"),
-                    folder_name,
-                    path,
-                    issues,
-                );
-            }
-            if let Some(mcp) = os_commands.get("mcp") {
-                validate_argv_value(
-                    mcp,
-                    &format!("$.commands.{os}.mcp"),
-                    folder_name,
-                    path,
-                    issues,
-                );
-            }
-            if let Some(cwd) = os_commands.get("cwd") {
-                match cwd.as_str() {
-                    Some(cwd) if is_valid_relative_path(cwd, true) => {}
-                    Some(_) | None => issues.push(ToolIssue::error(
-                        "invalid_path",
-                        "cwd deve ser um caminho relativo válido dentro da pasta",
-                        Some(folder_name.into()),
-                        path.clone(),
-                        Some(format!("$.commands.{os}.cwd")),
-                    )),
-                }
-            }
-        }
-    }
-}
-
-fn validate_interfaces(
-    root: &serde_json::Map<String, Value>,
-    folder_name: &str,
-    path: &Option<String>,
-    issues: &mut Vec<ToolIssue>,
-) {
-    let Some(interfaces) = root.get("interfaces") else {
-        return;
-    };
-    let Some(interfaces) = interfaces.as_object() else {
-        schema_issue(
-            issues,
-            folder_name,
-            path,
-            "$.interfaces",
-            "interfaces deve ser um objeto",
-        );
-        return;
-    };
-    if interfaces.is_empty() {
-        schema_issue(
-            issues,
-            folder_name,
-            path,
-            "$.interfaces",
-            "interfaces deve conter pelo menos uma chave",
-        );
-    }
-    for key in interfaces.keys() {
-        if !["app", "cli", "mcp", "skill"].contains(&key.as_str()) {
-            issues.push(ToolIssue::error(
-                "schema_error",
-                format!("campo desconhecido em interfaces: {key}"),
-                Some(folder_name.into()),
-                path.clone(),
-                Some(format!("$.interfaces.{key}")),
-            ));
-        }
-    }
-
-    let mut cli_run = false;
-    let mut mcp_effective = false;
-    if let Some(commands) = root.get("commands").and_then(Value::as_object) {
-        for os in ["windows", "linux"] {
-            if let Some(os_commands) = commands.get(os).and_then(Value::as_object) {
-                if os_commands
-                    .get("run")
-                    .and_then(Value::as_array)
-                    .is_some_and(|v| !v.is_empty())
-                {
-                    cli_run = true;
-                }
-                let mcp = os_commands
-                    .get("mcp")
-                    .and_then(Value::as_array)
-                    .is_some_and(|v| !v.is_empty());
-                let run = os_commands
-                    .get("run")
-                    .and_then(Value::as_array)
-                    .is_some_and(|v| !v.is_empty());
-                if mcp || run {
-                    mcp_effective = true;
-                }
-            }
-        }
-    }
-
-    if interfaces.contains_key("cli") && !cli_run {
-        issues.push(ToolIssue::error(
-            "missing_command",
-            "interface cli exige run em windows ou linux",
-            Some(folder_name.into()),
-            path.clone(),
-            Some("$.interfaces.cli".into()),
-        ));
-    }
-    if interfaces.contains_key("mcp") && !mcp_effective {
-        issues.push(ToolIssue::error(
-            "missing_command",
-            "interface mcp exige mcp ou run em windows ou linux",
-            Some(folder_name.into()),
-            path.clone(),
-            Some("$.interfaces.mcp".into()),
-        ));
-    }
-
-    if let Some(app) = interfaces.get("app") {
-        if let Some(app) = app.as_object() {
-            for key in app.keys() {
-                if !["entry", "title"].contains(&key.as_str()) {
-                    issues.push(ToolIssue::error(
-                        "schema_error",
-                        format!("campo desconhecido em app: {key}"),
-                        Some(folder_name.into()),
-                        path.clone(),
-                        Some(format!("$.interfaces.app.{key}")),
-                    ));
-                }
-            }
-            match app.get("entry") {
-                Some(Value::String(entry)) if is_valid_relative_path(entry, false) => {}
-                Some(_) | None => issues.push(ToolIssue::error(
-                    "invalid_path",
-                    "app.entry deve ser um caminho relativo válido",
-                    Some(folder_name.into()),
-                    path.clone(),
-                    Some("$.interfaces.app.entry".into()),
-                )),
-            }
-            if let Some(title) = app.get("title") {
-                match title.as_str() {
-                    Some(title) if (1..=60).contains(&title.chars().count()) => {}
-                    Some(_) => schema_issue(
-                        issues,
-                        folder_name,
-                        path,
-                        "$.interfaces.app.title",
-                        "title deve ter 1–60 caracteres",
-                    ),
-                    None => schema_issue(
-                        issues,
-                        folder_name,
-                        path,
-                        "$.interfaces.app.title",
-                        "title deve ser uma string",
-                    ),
-                }
-            }
-        } else {
-            schema_issue(
-                issues,
-                folder_name,
-                path,
-                "$.interfaces.app",
-                "app deve ser um objeto",
-            );
-        }
-    }
-
-    if let Some(skill) = interfaces.get("skill") {
-        if let Some(skill) = skill.as_object() {
-            for key in skill.keys() {
-                if key != "entry" {
-                    issues.push(ToolIssue::error(
-                        "schema_error",
-                        format!("campo desconhecido em skill: {key}"),
-                        Some(folder_name.into()),
-                        path.clone(),
-                        Some(format!("$.interfaces.skill.{key}")),
-                    ));
-                }
-            }
-            match skill.get("entry") {
-                Some(Value::String(entry)) if is_valid_relative_path(entry, false) => {}
-                Some(_) | None => issues.push(ToolIssue::error(
-                    "invalid_path",
-                    "skill.entry deve ser um caminho relativo válido",
-                    Some(folder_name.into()),
-                    path.clone(),
-                    Some("$.interfaces.skill.entry".into()),
-                )),
-            }
-        } else {
-            schema_issue(
-                issues,
-                folder_name,
-                path,
-                "$.interfaces.skill",
-                "skill deve ser um objeto",
-            );
-        }
-    }
-
-    if let Some(cli) = interfaces.get("cli") {
-        validate_cli_interface(cli, folder_name, path, issues);
-    }
-    if let Some(mcp) = interfaces.get("mcp") {
-        match mcp.as_object() {
-            Some(mcp) => {
-                for key in mcp.keys() {
-                    if key != "transport" {
-                        issues.push(ToolIssue::error(
-                            "schema_error",
-                            format!("campo desconhecido em mcp: {key}"),
-                            Some(folder_name.into()),
-                            path.clone(),
-                            Some(format!("$.interfaces.mcp.{key}")),
-                        ));
-                    }
-                }
-                if mcp.get("transport").and_then(Value::as_str) != Some("stdio") {
-                    schema_issue(
-                        issues,
-                        folder_name,
-                        path,
-                        "$.interfaces.mcp.transport",
-                        "transport deve ser stdio",
+                        "$.tags",
+                        "tags pode ter no máximo 32 itens",
                     );
                 }
+                for (i, item) in items.iter().enumerate() {
+                    match item.as_str() {
+                        Some(s) if (1..=32).contains(&s.chars().count()) => {}
+                        _ => schema_error(
+                            issues,
+                            tool_id,
+                            path,
+                            &format!("$.tags[{i}]"),
+                            "cada tag deve ser uma string de 1–32 caracteres",
+                        ),
+                    }
+                }
             }
-            None => schema_issue(
+            None => schema_error(issues, tool_id, path, "$.tags", "tags deve ser um array"),
+        }
+    }
+
+    if let Some(users) = root.get("users") {
+        match users.as_array() {
+            Some(items) => {
+                let mut seen = std::collections::BTreeSet::new();
+                for (i, item) in items.iter().enumerate() {
+                    match item.as_str() {
+                        Some(u @ ("human" | "agent")) => {
+                            if !seen.insert(u) {
+                                schema_error(
+                                    issues,
+                                    tool_id,
+                                    path,
+                                    &format!("$.users[{i}]"),
+                                    "users não pode conter itens repetidos",
+                                );
+                            }
+                        }
+                        _ => schema_error(
+                            issues,
+                            tool_id,
+                            path,
+                            &format!("$.users[{i}]"),
+                            "usuário inválido; use human ou agent",
+                        ),
+                    }
+                }
+            }
+            None => schema_error(issues, tool_id, path, "$.users", "users deve ser um array"),
+        }
+    }
+
+    if let Some(actions) = root.get("actions") {
+        validate_actions(actions, tool_id, path, issues);
+    }
+}
+
+fn validate_opt_string(
+    root: &Map<String, Value>,
+    key: &str,
+    max_chars: usize,
+    tool_id: Option<&str>,
+    path: &Option<String>,
+    issues: &mut Vec<ToolIssue>,
+) {
+    if let Some(val) = root.get(key) {
+        match val.as_str() {
+            Some(s) if s.chars().count() <= max_chars => {}
+            Some(_) => schema_error(
                 issues,
-                folder_name,
+                tool_id,
                 path,
-                "$.interfaces.mcp",
-                "mcp deve ser um objeto",
+                &format!("$.{key}"),
+                format!("{key} deve ter no máximo {max_chars} caracteres"),
+            ),
+            None => schema_error(
+                issues,
+                tool_id,
+                path,
+                &format!("$.{key}"),
+                format!("{key} deve ser uma string"),
             ),
         }
     }
 }
 
-fn validate_cli_interface(
-    cli: &Value,
-    folder_name: &str,
+fn validate_actions(
+    value: &Value,
+    tool_id: Option<&str>,
     path: &Option<String>,
     issues: &mut Vec<ToolIssue>,
 ) {
-    let Some(cli) = cli.as_object() else {
-        schema_issue(
+    let Some(actions) = value.as_object() else {
+        schema_error(
             issues,
-            folder_name,
+            tool_id,
             path,
-            "$.interfaces.cli",
-            "cli deve ser um objeto",
+            "$.actions",
+            "actions deve ser um objeto",
         );
         return;
     };
-    for key in cli.keys() {
-        if key != "args" {
-            issues.push(ToolIssue::error(
-                "schema_error",
-                format!("campo desconhecido em cli: {key}"),
-                Some(folder_name.into()),
-                path.clone(),
-                Some(format!("$.interfaces.cli.{key}")),
-            ));
-        }
-    }
-    let Some(args) = cli.get("args").and_then(Value::as_array) else {
-        schema_issue(
-            issues,
-            folder_name,
-            path,
-            "$.interfaces.cli.args",
-            "args deve ser um array",
-        );
-        return;
-    };
-    if args.len() > 20 {
-        schema_issue(
-            issues,
-            folder_name,
-            path,
-            "$.interfaces.cli.args",
-            "args pode ter até 20 itens",
-        );
-    }
 
-    let mut names = std::collections::BTreeSet::new();
-    let mut flags = std::collections::BTreeSet::new();
-    for (index, arg) in args.iter().enumerate() {
-        let base = format!("$.interfaces.cli.args[{index}]");
-        let Some(arg) = arg.as_object() else {
-            schema_issue(
-                issues,
-                folder_name,
-                path,
-                &base,
-                "argumento deve ser um objeto",
-            );
-            continue;
-        };
-        for key in arg.keys() {
-            if !["name", "flag", "kind", "required", "default", "description"]
-                .contains(&key.as_str())
-            {
-                issues.push(ToolIssue::error(
-                    "schema_error",
-                    format!("campo desconhecido em argumento CLI: {key}"),
-                    Some(folder_name.into()),
-                    path.clone(),
-                    Some(format!("{base}.{key}")),
-                ));
+    if let Some(open) = actions.get("open") {
+        match open.as_object() {
+            Some(obj) => {
+                let has_path = non_empty_str(obj.get("path"));
+                let has_cmd = obj.get("command").is_some();
+                if has_cmd {
+                    validate_argv_field(
+                        obj.get("command").unwrap(),
+                        "$.actions.open.command",
+                        tool_id,
+                        path,
+                        issues,
+                    );
+                }
+                if !has_path && !has_cmd {
+                    schema_error(
+                        issues,
+                        tool_id,
+                        path,
+                        "$.actions.open",
+                        "actions.open exige path ou command não vazio",
+                    );
+                }
+                validate_opt_string_field(obj, "label", 80, "$.actions.open.label", tool_id, path, issues);
+                validate_opt_string_field(obj, "cwd", 512, "$.actions.open.cwd", tool_id, path, issues);
             }
+            None => schema_error(
+                issues,
+                tool_id,
+                path,
+                "$.actions.open",
+                "actions.open deve ser um objeto",
+            ),
         }
+    }
 
-        let name = arg.get("name").and_then(Value::as_str);
-        match name {
-            Some(name)
-                if (1..=32).contains(&name.chars().count())
-                    && Regex::new(r"^[A-Za-z_][A-Za-z0-9_-]*$")
-                        .expect("regex estático válido")
-                        .is_match(name) =>
-            {
-                if !names.insert(name) {
-                    issues.push(ToolIssue::error(
-                        "invalid_cli_arg",
-                        "nome de argumento CLI duplicado",
-                        Some(folder_name.into()),
-                        path.clone(),
-                        Some(format!("{base}.name")),
-                    ));
+    if let Some(run) = actions.get("run") {
+        match run.as_object() {
+            Some(obj) => {
+                match obj.get("command") {
+                    Some(cmd) => validate_argv_field(
+                        cmd,
+                        "$.actions.run.command",
+                        tool_id,
+                        path,
+                        issues,
+                    ),
+                    None => schema_error(
+                        issues,
+                        tool_id,
+                        path,
+                        "$.actions.run.command",
+                        "actions.run exige command não vazio",
+                    ),
+                }
+                validate_opt_string_field(obj, "label", 80, "$.actions.run.label", tool_id, path, issues);
+                validate_opt_string_field(obj, "cwd", 512, "$.actions.run.cwd", tool_id, path, issues);
+            }
+            None => schema_error(
+                issues,
+                tool_id,
+                path,
+                "$.actions.run",
+                "actions.run deve ser um objeto",
+            ),
+        }
+    }
+
+    if let Some(install) = actions.get("install") {
+        match install.as_object() {
+            Some(obj) => {
+                let has_instructions = non_empty_str(obj.get("instructions"));
+                let has_cmd = obj.get("command").is_some();
+                if has_cmd {
+                    validate_argv_field(
+                        obj.get("command").unwrap(),
+                        "$.actions.install.command",
+                        tool_id,
+                        path,
+                        issues,
+                    );
+                }
+                if !has_instructions && !has_cmd {
+                    schema_error(
+                        issues,
+                        tool_id,
+                        path,
+                        "$.actions.install",
+                        "actions.install exige instructions ou command não vazio",
+                    );
+                }
+                validate_opt_string_field(
+                    obj,
+                    "label",
+                    80,
+                    "$.actions.install.label",
+                    tool_id,
+                    path,
+                    issues,
+                );
+                validate_opt_string_field(obj, "cwd", 512, "$.actions.install.cwd", tool_id, path, issues);
+            }
+            None => schema_error(
+                issues,
+                tool_id,
+                path,
+                "$.actions.install",
+                "actions.install deve ser um objeto",
+            ),
+        }
+    }
+
+    if let Some(mcp) = actions.get("mcp") {
+        match mcp.as_object() {
+            Some(obj) => {
+                let has_instructions = non_empty_str(obj.get("instructions"));
+                let has_config = match obj.get("config") {
+                    Some(Value::Object(_)) => true,
+                    Some(_) => {
+                        schema_error(
+                            issues,
+                            tool_id,
+                            path,
+                            "$.actions.mcp.config",
+                            "actions.mcp.config deve ser um objeto JSON",
+                        );
+                        false
+                    }
+                    None => false,
+                };
+                if !has_config && !has_instructions {
+                    schema_error(
+                        issues,
+                        tool_id,
+                        path,
+                        "$.actions.mcp",
+                        "actions.mcp exige config (objeto JSON) ou instructions",
+                    );
+                }
+                validate_opt_string_field(
+                    obj,
+                    "serverName",
+                    80,
+                    "$.actions.mcp.serverName",
+                    tool_id,
+                    path,
+                    issues,
+                );
+            }
+            None => schema_error(
+                issues,
+                tool_id,
+                path,
+                "$.actions.mcp",
+                "actions.mcp deve ser um objeto",
+            ),
+        }
+    }
+
+    if let Some(skill) = actions.get("skill") {
+        match skill.as_object() {
+            Some(obj) => {
+                validate_opt_string_field(
+                    obj,
+                    "entry",
+                    160,
+                    "$.actions.skill.entry",
+                    tool_id,
+                    path,
+                    issues,
+                );
+                if let Some(instr) = obj.get("instructions") {
+                    if !instr.is_string() {
+                        schema_error(
+                            issues,
+                            tool_id,
+                            path,
+                            "$.actions.skill.instructions",
+                            "actions.skill.instructions deve ser uma string",
+                        );
+                    }
                 }
             }
-            Some(_) => schema_issue(
+            None => schema_error(
                 issues,
-                folder_name,
+                tool_id,
                 path,
-                &format!("{base}.name"),
-                "name inválido",
-            ),
-            None => schema_issue(
-                issues,
-                folder_name,
-                path,
-                &format!("{base}.name"),
-                "name é obrigatório",
+                "$.actions.skill",
+                "actions.skill deve ser um objeto",
             ),
         }
+    }
+}
 
-        let kind = arg.get("kind").and_then(Value::as_str).unwrap_or("string");
-        if !["string", "boolean"].contains(&kind) {
-            schema_issue(
+fn non_empty_str(val: Option<&Value>) -> bool {
+    val.and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn validate_opt_string_field(
+    obj: &Map<String, Value>,
+    key: &str,
+    max_chars: usize,
+    json_path: &str,
+    tool_id: Option<&str>,
+    path: &Option<String>,
+    issues: &mut Vec<ToolIssue>,
+) {
+    if let Some(val) = obj.get(key) {
+        match val.as_str() {
+            Some(s) if s.chars().count() <= max_chars => {}
+            Some(_) => schema_error(
                 issues,
-                folder_name,
+                tool_id,
                 path,
-                &format!("{base}.kind"),
-                "kind deve ser string ou boolean",
-            );
+                json_path,
+                format!("{key} deve ter no máximo {max_chars} caracteres"),
+            ),
+            None => schema_error(
+                issues,
+                tool_id,
+                path,
+                json_path,
+                format!("{key} deve ser uma string"),
+            ),
         }
-        let flag = arg.get("flag").and_then(Value::as_str);
-        if let Some(flag) = flag {
-            if !Regex::new(r"^--?[A-Za-z][A-Za-z0-9-]*$")
-                .expect("regex estático válido")
-                .is_match(flag)
-            {
-                schema_issue(
-                    issues,
-                    folder_name,
-                    path,
-                    &format!("{base}.flag"),
-                    "flag inválida",
+    }
+}
+
+fn validate_argv_field(
+    value: &Value,
+    json_path: &str,
+    tool_id: Option<&str>,
+    path: &Option<String>,
+    issues: &mut Vec<ToolIssue>,
+) {
+    let Some(items) = value.as_array() else {
+        schema_error(issues, tool_id, path, json_path, "command deve ser um array");
+        return;
+    };
+    if items.is_empty() || items.len() > 64 {
+        schema_error(
+            issues,
+            tool_id,
+            path,
+            json_path,
+            "command deve ter entre 1 e 64 itens",
+        );
+        return;
+    }
+    for (i, token) in items.iter().enumerate() {
+        match token.as_str() {
+            Some(s) if !s.is_empty() && s.chars().count() <= 1024 && !s.contains('\0') => {}
+            _ => schema_error(
+                issues,
+                tool_id,
+                path,
+                &format!("{json_path}[{i}]"),
+                "cada token de command deve ser uma string não vazia sem NUL (até 1024 caracteres)",
+            ),
+        }
+    }
+}
+
+/// Converte um manifesto legado `schemaVersion: 1` em `ToolCard` v2 em memória.
+fn convert_legacy_v1(
+    root: &Map<String, Value>,
+    source_path: Option<&str>,
+) -> std::result::Result<ParsedCard, Vec<ToolIssue>> {
+    let path_opt = source_path.map(str::to_string);
+    let id = match root.get("id").and_then(Value::as_str) {
+        Some(id) if is_valid_tool_id(id) => id.to_string(),
+        _ => {
+            return Err(vec![ToolIssue::error(
+                "schema_error",
+                "ficha v1 sem id válido",
+                None,
+                path_opt,
+                Some("$.id".into()),
+            )]);
+        }
+    };
+    let name = match root.get("name").and_then(Value::as_str) {
+        Some(name) if !name.trim().is_empty() => name.trim().to_string(),
+        _ => {
+            return Err(vec![ToolIssue::error(
+                "schema_error",
+                "ficha v1 sem name válido",
+                Some(id),
+                path_opt,
+                Some("$.name".into()),
+            )]);
+        }
+    };
+
+    let interfaces = root.get("interfaces").and_then(Value::as_object);
+    let tool_type = if let Some(ifaces) = interfaces {
+        if ifaces.contains_key("app") {
+            ToolType::App
+        } else if ifaces.contains_key("cli") {
+            ToolType::Cli
+        } else if ifaces.contains_key("mcp") {
+            ToolType::Mcp
+        } else if ifaces.contains_key("skill") {
+            ToolType::Skill
+        } else {
+            ToolType::Other
+        }
+    } else {
+        ToolType::Other
+    };
+
+    let os_commands = select_legacy_os_commands(root.get("commands"));
+    let mut actions = ToolActions::default();
+
+    if let Some(app) = interfaces
+        .and_then(|i| i.get("app"))
+        .and_then(Value::as_object)
+    {
+        if let Some(entry) = app.get("entry").and_then(Value::as_str) {
+            actions.open = Some(OpenAction {
+                label: app.get("title").and_then(Value::as_str).map(str::to_string),
+                path: Some(entry.to_string()),
+                command: None,
+                cwd: None,
+            });
+        }
+    }
+
+    if let Some((cmd_obj, cwd)) = &os_commands {
+        if let Some(run_argv) = extract_string_vec(cmd_obj.get("run")) {
+            if !run_argv.is_empty() {
+                actions.run = Some(RunAction {
+                    label: None,
+                    command: run_argv,
+                    cwd: cwd.clone(),
+                });
+            }
+        }
+    }
+
+    if interfaces.is_some_and(|i| i.contains_key("mcp")) {
+        let mcp_argv = os_commands
+            .as_ref()
+            .and_then(|(cmd_obj, _)| {
+                extract_string_vec(cmd_obj.get("mcp"))
+                    .or_else(|| extract_string_vec(cmd_obj.get("run")))
+            })
+            .filter(|v| !v.is_empty());
+
+        let config = mcp_argv.map(|argv| {
+            let mut obj = Map::new();
+            obj.insert("command".into(), Value::String(argv[0].clone()));
+            if argv.len() > 1 {
+                obj.insert(
+                    "args".into(),
+                    Value::Array(argv[1..].iter().cloned().map(Value::String).collect()),
                 );
-            } else if !flags.insert(flag) {
-                issues.push(ToolIssue::error(
-                    "invalid_cli_arg",
-                    "flag de argumento CLI duplicada",
-                    Some(folder_name.into()),
-                    path.clone(),
-                    Some(format!("{base}.flag")),
-                ));
             }
-        }
+            Value::Object(obj)
+        });
 
-        let required = arg
-            .get("required")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if arg.contains_key("required") && arg.get("required").and_then(Value::as_bool).is_none() {
-            schema_issue(
-                issues,
-                folder_name,
-                path,
-                &format!("{base}.required"),
-                "required deve ser booleano",
-            );
-        }
-        let default = arg.get("default");
-        if required && default.is_some() {
-            issues.push(ToolIssue::error(
-                "invalid_cli_arg",
-                "required=true não pode ser usado com default",
-                Some(folder_name.into()),
-                path.clone(),
-                Some(format!("{base}.default")),
-            ));
-        }
-        if let Some(default) = default {
-            match kind {
-                "string" if !default.is_string() => issues.push(ToolIssue::error(
-                    "invalid_cli_arg",
-                    "default incompatível com kind=string",
-                    Some(folder_name.into()),
-                    path.clone(),
-                    Some(format!("{base}.default")),
-                )),
-                "boolean" if !default.is_boolean() => issues.push(ToolIssue::error(
-                    "invalid_cli_arg",
-                    "default incompatível com kind=boolean",
-                    Some(folder_name.into()),
-                    path.clone(),
-                    Some(format!("{base}.default")),
-                )),
-                _ => {}
+        actions.mcp = Some(McpAction {
+            server_name: Some(id.clone()),
+            instructions: None,
+            config,
+        });
+    }
+
+    if let Some(skill) = interfaces
+        .and_then(|i| i.get("skill"))
+        .and_then(Value::as_object)
+    {
+        actions.skill = Some(SkillAction {
+            entry: skill
+                .get("entry")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            instructions: None,
+        });
+    }
+
+    let has_any_action = actions.open.is_some()
+        || actions.run.is_some()
+        || actions.install.is_some()
+        || actions.mcp.is_some()
+        || actions.skill.is_some();
+
+    let users = root
+        .get("users")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| match v.as_str() {
+                    Some("human") => Some(UserType::Human),
+                    Some("agent") => Some(UserType::Agent),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+        .filter(|v| !v.is_empty());
+
+    let notes = root
+        .get("requirements")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .collect::<Vec<_>>()
+        })
+        .filter(|v| !v.is_empty())
+        .map(|reqs| format!("Requisitos: {}", reqs.join(", ")));
+
+    let card = ToolCard {
+        schema_version: Some(2),
+        id: id.clone(),
+        name,
+        tool_type,
+        description: root
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        version: root
+            .get("version")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        status: Some(ToolStatus::Development),
+        category: root
+            .get("category")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        tags: None,
+        users,
+        link: None,
+        notes,
+        actions: has_any_action.then_some(actions),
+    };
+
+    let warning = ToolIssue::warning(
+        "legacy_schema_v1",
+        "ficha usa schemaVersion 1 (legado); lida automaticamente em modo de compatibilidade",
+        Some(id),
+        path_opt,
+        Some("$.schemaVersion".into()),
+    );
+
+    Ok(ParsedCard {
+        card,
+        warnings: vec![warning],
+    })
+}
+
+fn select_legacy_os_commands(commands: Option<&Value>) -> Option<(Map<String, Value>, Option<String>)> {
+    let map = commands?.as_object()?;
+    let preferred = TargetOs::current().map(TargetOs::key);
+    let candidate = preferred
+        .and_then(|key| map.get(key))
+        .or_else(|| map.get("windows"))
+        .or_else(|| map.get("linux"))
+        .and_then(Value::as_object)?;
+    let cwd = candidate
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Some((candidate.clone(), cwd))
+}
+
+fn extract_string_vec(value: Option<&Value>) -> Option<Vec<String>> {
+    value?.as_array().map(|arr| {
+        arr.iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aceita_ficha_v2_minima() {
+        let raw = br#"{ "id": "minha-ideia", "name": "Minha Ideia", "type": "other" }"#;
+        let parsed = parse_card(raw, Some("jys.json")).unwrap();
+        assert_eq!(parsed.card.id, "minha-ideia");
+        assert_eq!(parsed.card.name, "Minha Ideia");
+        assert_eq!(parsed.card.tool_type, ToolType::Other);
+        assert_eq!(parsed.card.schema_version, Some(2));
+        assert!(parsed.warnings.is_empty());
+    }
+
+    #[test]
+    fn aceita_ficha_v2_completa_com_campos_desconhecidos() {
+        let raw = br#"{
+            "schemaVersion": 2,
+            "id": "meu-cli",
+            "name": "Meu CLI",
+            "type": "cli",
+            "description": "Ferramenta completa",
+            "version": "beta-2026",
+            "status": "ready",
+            "category": "Dev Tools",
+            "tags": ["python", "cli"],
+            "users": ["human", "agent"],
+            "link": "https://example.com/meu-cli",
+            "notes": "Notas em **markdown**.",
+            "campoExtraQualquer": { "ok": true },
+            "actions": {
+                "open": { "label": "Abrir pasta", "path": "." },
+                "run": { "label": "Rodar", "command": ["python", "main.py"], "cwd": "." },
+                "install": { "instructions": "pip install -r req.txt" },
+                "mcp": { "serverName": "meu-cli", "config": { "command": "python", "args": ["srv.py"] } },
+                "skill": { "entry": "SKILL.md", "instructions": "Copie para o agente" }
             }
-        }
-        if flag.is_none() && kind == "boolean" {
-            issues.push(ToolIssue::error(
-                "invalid_cli_arg",
-                "argumento booleano posicional é inválido",
-                Some(folder_name.into()),
-                path.clone(),
-                Some(format!("{base}.kind")),
-            ));
-        }
-        if let Some(description) = arg.get("description") {
-            match description.as_str() {
-                Some(text) if (1..=160).contains(&text.chars().count()) => {}
-                Some(_) => schema_issue(
-                    issues,
-                    folder_name,
-                    path,
-                    &format!("{base}.description"),
-                    "description deve ter 1–160 caracteres",
-                ),
-                None => schema_issue(
-                    issues,
-                    folder_name,
-                    path,
-                    &format!("{base}.description"),
-                    "description deve ser uma string",
-                ),
+        }"#;
+        let parsed = parse_card(raw, None).unwrap();
+        assert_eq!(parsed.card.version.as_deref(), Some("beta-2026"));
+        assert_eq!(parsed.card.category.as_deref(), Some("Dev Tools"));
+        assert_eq!(parsed.card.status, Some(ToolStatus::Ready));
+        assert!(parsed.card.actions.unwrap().run.is_some());
+        assert!(parsed.warnings.is_empty());
+    }
+
+    #[test]
+    fn rejeita_campos_obrigatorios_ausentes_e_acoes_vazias() {
+        let raw = r#"{
+            "id": "Inválido",
+            "name": "",
+            "type": "desconhecido",
+            "actions": {
+                "open": {},
+                "run": { "command": [] },
+                "install": {},
+                "mcp": { "config": "nao-objeto" }
             }
-        }
+        }"#
+        .as_bytes();
+        let issues = parse_card(raw, Some("jys.json")).unwrap_err();
+        let paths: Vec<_> = issues
+            .iter()
+            .filter_map(|i| i.json_path.as_deref())
+            .collect();
+        assert!(paths.contains(&"$.id"));
+        assert!(paths.contains(&"$.name"));
+        assert!(paths.contains(&"$.type"));
+        assert!(paths.contains(&"$.actions.open"));
+        assert!(paths.contains(&"$.actions.run.command"));
+        assert!(paths.contains(&"$.actions.install"));
+        assert!(paths.contains(&"$.actions.mcp.config"));
+    }
+
+    #[test]
+    fn converte_ficha_v1_legada_com_warning() {
+        let raw = br#"{
+            "schemaVersion": 1,
+            "id": "legado-cli",
+            "name": "Legado CLI",
+            "description": "Ferramenta antiga",
+            "version": "0.1.0",
+            "category": "exemplos",
+            "users": ["human", "agent"],
+            "requirements": ["Python 3.11+"],
+            "commands": {
+                "windows": { "run": ["python", "main.py"], "cwd": "." },
+                "linux": { "run": ["python3", "main.py"], "cwd": "." }
+            },
+            "permissions": [],
+            "interfaces": { "cli": { "args": [] } }
+        }"#;
+        let parsed = parse_card(raw, Some("tools/legado-cli/jys.json")).unwrap();
+        assert_eq!(parsed.card.id, "legado-cli");
+        assert_eq!(parsed.card.tool_type, ToolType::Cli);
+        assert_eq!(parsed.card.schema_version, Some(2));
+        assert!(parsed.card.actions.as_ref().unwrap().run.is_some());
+        assert!(parsed
+            .warnings
+            .iter()
+            .any(|w| w.code == "legacy_schema_v1"));
+    }
+
+    #[test]
+    fn rejeita_json_invalido_e_arquivo_grande() {
+        let err = parse_card(b"{nope", None).unwrap_err();
+        assert_eq!(err[0].code, "invalid_json");
+
+        let big = vec![b' '; MAX_MANIFEST_BYTES + 1];
+        let err = parse_card(&big, None).unwrap_err();
+        assert_eq!(err[0].code, "manifest_too_large");
+    }
+
+    #[test]
+    fn aceita_utf8_com_bom() {
+        let raw = "\u{feff}{\"id\":\"com-bom\",\"name\":\"Com BOM\",\"type\":\"app\"}";
+        let parsed = parse_card(raw.as_bytes(), None).unwrap();
+        assert_eq!(parsed.card.id, "com-bom");
     }
 }

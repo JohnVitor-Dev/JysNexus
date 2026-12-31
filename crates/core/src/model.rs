@@ -1,7 +1,6 @@
 //! Tipos do domínio compartilhados pelo core, pela casca Tauri e (via serialização) pela UI.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 // ---------------------------------------------------------------------------
@@ -17,11 +16,105 @@ pub enum UserType {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum InterfaceKind {
+pub enum ToolType {
     App,
     Cli,
     Mcp,
     Skill,
+    Other,
+}
+
+impl ToolType {
+    pub const ALL: [ToolType; 5] = [
+        ToolType::App,
+        ToolType::Cli,
+        ToolType::Mcp,
+        ToolType::Skill,
+        ToolType::Other,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            ToolType::App => "app",
+            ToolType::Cli => "cli",
+            ToolType::Mcp => "mcp",
+            ToolType::Skill => "skill",
+            ToolType::Other => "other",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ToolType::App => "App",
+            ToolType::Cli => "CLI",
+            ToolType::Mcp => "MCP",
+            ToolType::Skill => "Skill",
+            ToolType::Other => "Outro",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolStatus {
+    Idea,
+    #[default]
+    Development,
+    Ready,
+    Archived,
+}
+
+impl ToolStatus {
+    pub const ALL: [ToolStatus; 4] = [
+        ToolStatus::Idea,
+        ToolStatus::Development,
+        ToolStatus::Ready,
+        ToolStatus::Archived,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ToolStatus::Idea => "Ideia",
+            ToolStatus::Development => "Em desenvolvimento",
+            ToolStatus::Ready => "Pronta",
+            ToolStatus::Archived => "Arquivada",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolSource {
+    Workspace,
+    Internal,
+    External,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ActionKind {
+    Open,
+    Run,
+    Install,
+}
+
+impl ActionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ActionKind::Open => "open",
+            ActionKind::Run => "run",
+            ActionKind::Install => "install",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "open" => Some(ActionKind::Open),
+            "run" => Some(ActionKind::Run),
+            "install" => Some(ActionKind::Install),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -68,7 +161,7 @@ pub enum TargetOs {
 }
 
 impl TargetOs {
-    /// SO atual, ou `None` em plataformas não suportadas nativamente na v1.
+    /// SO atual, ou `None` em plataformas não suportadas nativamente.
     pub fn current() -> Option<Self> {
         #[cfg(target_os = "windows")]
         {
@@ -92,251 +185,115 @@ impl TargetOs {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Permission {
-    #[serde(rename = "filesystem:read")]
-    FilesystemRead,
-    #[serde(rename = "filesystem:write")]
-    FilesystemWrite,
-    #[serde(rename = "network")]
-    Network,
-    #[serde(rename = "process:spawn")]
-    ProcessSpawn,
-    #[serde(rename = "environment:read")]
-    EnvironmentRead,
-    #[serde(rename = "clipboard")]
-    Clipboard,
-}
-
-impl Permission {
-    pub const ALL: [Permission; 6] = [
-        Permission::FilesystemRead,
-        Permission::FilesystemWrite,
-        Permission::Network,
-        Permission::ProcessSpawn,
-        Permission::EnvironmentRead,
-        Permission::Clipboard,
-    ];
-
-    pub fn id(self) -> &'static str {
-        match self {
-            Permission::FilesystemRead => "filesystem:read",
-            Permission::FilesystemWrite => "filesystem:write",
-            Permission::Network => "network",
-            Permission::ProcessSpawn => "process:spawn",
-            Permission::EnvironmentRead => "environment:read",
-            Permission::Clipboard => "clipboard",
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
-// Manifesto
+// Ficha informativa (jys.json v2)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Manifest {
-    pub schema_version: u32,
-    pub id: String,
-    pub name: String,
-    pub description: String,
-    pub version: String,
-    pub category: String,
-    pub users: Vec<UserType>,
-    #[serde(default)]
-    pub requirements: Vec<String>,
-    #[serde(default)]
-    pub commands: Commands,
-    #[serde(default)]
-    pub permissions: Vec<Permission>,
-    pub interfaces: Interfaces,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase", deny_unknown_fields)]
-pub struct Commands {
-    #[serde(default)]
-    pub windows: Option<OsCommands>,
-    #[serde(default)]
-    pub linux: Option<OsCommands>,
-}
-
-impl Commands {
-    pub fn for_os(&self, os: TargetOs) -> Option<&OsCommands> {
-        match os {
-            TargetOs::Windows => self.windows.as_ref(),
-            TargetOs::Linux => self.linux.as_ref(),
-        }
-    }
-
-    /// `true` se existe `run` em pelo menos um SO.
-    pub fn has_run(&self) -> bool {
-        [self.windows.as_ref(), self.linux.as_ref()]
-            .into_iter()
-            .flatten()
-            .any(|c| c.run.as_ref().is_some_and(|v| !v.is_empty()))
-    }
-
-    /// `true` se existe comando MCP efetivo (`mcp` ou `run`) em pelo menos um SO.
-    pub fn has_effective_mcp(&self) -> bool {
-        [self.windows.as_ref(), self.linux.as_ref()]
-            .into_iter()
-            .flatten()
-            .any(|c| c.mcp_or_run().is_some())
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase", deny_unknown_fields)]
-pub struct OsCommands {
-    #[serde(default)]
-    pub run: Option<Vec<String>>,
-    #[serde(default)]
-    pub mcp: Option<Vec<String>>,
-    #[serde(default)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenAction {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
 }
 
-impl OsCommands {
-    pub fn run_command(&self) -> Option<&[String]> {
-        self.run.as_deref()
-    }
-
-    pub fn mcp_or_run(&self) -> Option<&[String]> {
-        self.mcp.as_deref().or(self.run.as_deref())
-    }
-
-    pub fn cwd_or_dot(&self) -> &str {
-        self.cwd.as_deref().unwrap_or(".")
-    }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunAction {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub command: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase", deny_unknown_fields)]
-pub struct Interfaces {
-    #[serde(default)]
-    pub app: Option<AppInterface>,
-    #[serde(default)]
-    pub cli: Option<CliInterface>,
-    #[serde(default)]
-    pub mcp: Option<McpInterface>,
-    #[serde(default)]
-    pub skill: Option<SkillInterface>,
+#[serde(rename_all = "camelCase")]
+pub struct InstallAction {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
-impl Interfaces {
-    /// Interfaces presentes, na ordem canônica App, CLI, MCP, Skill.
-    pub fn kinds(&self) -> Vec<InterfaceKind> {
-        let mut out = Vec::new();
-        if self.app.is_some() {
-            out.push(InterfaceKind::App);
-        }
-        if self.cli.is_some() {
-            out.push(InterfaceKind::Cli);
-        }
-        if self.mcp.is_some() {
-            out.push(InterfaceKind::Mcp);
-        }
-        if self.skill.is_some() {
-            out.push(InterfaceKind::Skill);
-        }
-        out
-    }
-
-    pub fn has(&self, kind: InterfaceKind) -> bool {
-        match kind {
-            InterfaceKind::App => self.app.is_some(),
-            InterfaceKind::Cli => self.cli.is_some(),
-            InterfaceKind::Mcp => self.mcp.is_some(),
-            InterfaceKind::Skill => self.skill.is_some(),
-        }
-    }
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpAction {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AppInterface {
-    pub entry: String,
-    #[serde(default)]
-    pub title: Option<String>,
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillAction {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CliInterface {
-    #[serde(default)]
-    pub args: Vec<ArgSpec>,
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolActions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<OpenAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<InstallAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<McpAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill: Option<SkillAction>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ArgSpec {
+/// Ficha informativa (`jys.json` v2 ou ficha externa salva em `catalog.json`).
+///
+/// Apenas `id`, `name` e `type` são obrigatórios; campos desconhecidos são permitidos.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCard {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_version: Option<u32>,
+    pub id: String,
     pub name: String,
-    #[serde(default)]
-    pub flag: Option<String>,
-    #[serde(default)]
-    pub kind: ArgKind,
-    #[serde(default)]
-    pub required: bool,
-    #[serde(default)]
-    pub default: Option<ArgValue>,
-    #[serde(default)]
+    #[serde(rename = "type")]
+    pub tool_type: ToolType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ArgKind {
-    #[default]
-    String,
-    Boolean,
-}
-
-/// Valor de argumento CLI: string para `kind=string`, booleano para `kind=boolean`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum ArgValue {
-    String(String),
-    Bool(bool),
-}
-
-impl ArgValue {
-    pub fn as_string(&self) -> Option<&str> {
-        match self {
-            ArgValue::String(s) => Some(s),
-            ArgValue::Bool(_) => None,
-        }
-    }
-
-    pub fn as_bool(&self) -> Option<bool> {
-        match self {
-            ArgValue::Bool(b) => Some(*b),
-            ArgValue::String(_) => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct McpInterface {
-    pub transport: McpTransport,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum McpTransport {
-    Stdio,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SkillInterface {
-    pub entry: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<ToolStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub users: Option<Vec<UserType>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<ToolActions>,
 }
 
 // ---------------------------------------------------------------------------
-// Catálogo / problemas
+// Catálogo / problemas / inspeção
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -354,10 +311,10 @@ pub struct ToolIssue {
     pub message: String,
     #[serde(default)]
     pub tool_id: Option<String>,
-    /// Caminho relativo ao workspace (ex.: `tools/foo/jys.json` ou `tools/foo`).
+    /// Caminho da ferramenta ou arquivo relacionado.
     #[serde(default)]
     pub path: Option<String>,
-    /// Caminho JSON do campo problemático (ex.: `$.interfaces.cli.args[0].flag`).
+    /// Caminho JSON do campo problemático (ex.: `$.actions.run.command`).
     #[serde(default)]
     pub json_path: Option<String>,
 }
@@ -398,36 +355,70 @@ impl ToolIssue {
     }
 }
 
-/// Ferramenta válida descoberta em `tools/`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Ferramenta catalogada (descoberta em `tools/` ou registrada em `catalog.json`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Tool {
     pub id: String,
     pub name: String,
+    #[serde(rename = "type")]
+    pub tool_type: ToolType,
     pub description: String,
     pub version: String,
+    pub status: ToolStatus,
     pub category: String,
+    pub tags: Vec<String>,
     pub users: Vec<UserType>,
-    pub requirements: Vec<String>,
-    pub commands: Commands,
-    pub permissions: Vec<Permission>,
-    pub interfaces: Interfaces,
-    /// Manifesto completo validado (inclui `schemaVersion`).
-    pub manifest: Manifest,
+    pub link: Option<String>,
+    pub notes: String,
+    pub actions: ToolActions,
+    /// Ficha completa (v2 normalizada).
+    pub card: ToolCard,
     /// Pasta absoluta da ferramenta.
     pub dir: PathBuf,
-    /// SHA-256 do manifesto canônico; base da aprovação de primeira execução.
-    pub fingerprint: String,
+    pub source: ToolSource,
+    pub path_exists: bool,
     /// Avisos não impeditivos desta ferramenta.
     #[serde(default)]
     pub warnings: Vec<ToolIssue>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl Tool {
+    /// Constrói um `Tool` normalizando os campos opcionais da ficha `ToolCard`.
+    pub fn from_card(
+        card: ToolCard,
+        dir: PathBuf,
+        source: ToolSource,
+        path_exists: bool,
+        warnings: Vec<ToolIssue>,
+    ) -> Self {
+        Self {
+            id: card.id.clone(),
+            name: card.name.clone(),
+            tool_type: card.tool_type,
+            description: card.description.clone().unwrap_or_default(),
+            version: card.version.clone().unwrap_or_default(),
+            status: card.status.unwrap_or_default(),
+            category: card.category.clone().unwrap_or_default(),
+            tags: card.tags.clone().unwrap_or_default(),
+            users: card.users.clone().unwrap_or_default(),
+            link: card.link.clone(),
+            notes: card.notes.clone().unwrap_or_default(),
+            actions: card.actions.clone().unwrap_or_default(),
+            card,
+            dir,
+            source,
+            path_exists,
+            warnings,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolSnapshot {
     pub tools: Vec<Tool>,
-    /// Todos os problemas (erros de ferramentas inválidas + warnings de válidas).
+    /// Todos os problemas (erros de fichas inválidas + avisos de ferramentas catalogadas).
     pub issues: Vec<ToolIssue>,
     pub scanned_at: String,
     pub tools_dir: PathBuf,
@@ -449,7 +440,8 @@ impl ToolSnapshot {
 pub enum DocSource {
     Readme,
     Skill,
-    Generated,
+    Notes,
+    None,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -458,6 +450,35 @@ pub struct ToolDoc {
     pub tool_id: String,
     pub source: DocSource,
     pub content: String,
+}
+
+/// Resultado da inspeção somente-leitura de uma pasta antes de adicionar ao catálogo.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderInspection {
+    pub path: PathBuf,
+    pub folder_name: String,
+    pub exists: bool,
+    pub has_manifest: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_error: Option<String>,
+    pub has_readme: bool,
+    pub has_skill_md: bool,
+    pub suggested_card: ToolCard,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Dados enviados pela UI para adicionar uma ferramenta ao catálogo.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddToolInput {
+    pub path: PathBuf,
+    pub card: ToolCard,
+    #[serde(default = "default_true")]
+    pub use_internal_manifest: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -499,12 +520,11 @@ impl ResolvedCommand {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RunRequest {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunActionRequest {
     pub tool_id: String,
-    #[serde(default)]
-    pub args: BTreeMap<String, ArgValue>,
+    pub action: ActionKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -549,32 +569,12 @@ impl RunStatus {
 pub struct RunRecord {
     pub id: String,
     pub tool_id: String,
-    pub tool_version: String,
+    pub action: ActionKind,
     pub command: ResolvedCommand,
     pub status: RunStatus,
     pub exit_code: Option<i32>,
     pub started_at: String,
     pub ended_at: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ApprovalRequest {
-    pub tool_id: String,
-    pub tool_name: String,
-    pub tool_version: String,
-    pub fingerprint: String,
-    pub command: ResolvedCommand,
-    pub permissions: Vec<Permission>,
-    pub interfaces: Vec<InterfaceKind>,
-}
-
-/// Resultado de `start_run`: ou a execução começou, ou o humano precisa confirmar.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "camelCase")]
-pub enum StartRunOutcome {
-    Started { run: RunRecord },
-    ApprovalRequired { approval: ApprovalRequest },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -634,8 +634,8 @@ pub struct ActivationStatus {
     pub agent: Agent,
     pub kind: IntegrationKind,
     pub state: ActivationState,
-    /// `true` se a ferramenta oferece a interface e pode ser ativada para este agente/SO.
-    pub interface_available: bool,
+    /// `true` se a ferramenta oferece a ação/tipo correspondente para este agente.
+    pub available: bool,
     #[serde(default)]
     pub message: Option<String>,
     #[serde(default)]
@@ -643,7 +643,7 @@ pub struct ActivationStatus {
     #[serde(default)]
     pub entry_key: Option<String>,
     #[serde(default)]
-    pub command: Option<ResolvedCommand>,
+    pub snippet: Option<String>,
 }
 
 /// Registro do ledger de integrações (o que o JysNexus instalou).
@@ -660,67 +660,16 @@ pub struct IntegrationRecord {
 }
 
 // ---------------------------------------------------------------------------
-// Scaffold
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ScaffoldTemplate {
-    CliPython,
-    McpPython,
-    Skill,
-    AppHtml,
-}
-
-impl ScaffoldTemplate {
-    pub const ALL: [ScaffoldTemplate; 4] = [
-        ScaffoldTemplate::CliPython,
-        ScaffoldTemplate::McpPython,
-        ScaffoldTemplate::Skill,
-        ScaffoldTemplate::AppHtml,
-    ];
-
-    pub fn id(self) -> &'static str {
-        match self {
-            ScaffoldTemplate::CliPython => "cli-python",
-            ScaffoldTemplate::McpPython => "mcp-python",
-            ScaffoldTemplate::Skill => "skill",
-            ScaffoldTemplate::AppHtml => "app-html",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ScaffoldSpec {
-    pub template: ScaffoldTemplate,
-    pub id: String,
-    pub name: String,
-    pub description: String,
-    pub category: String,
-    pub users: Vec<UserType>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScaffoldResult {
-    pub tool_id: String,
-    pub dir: PathBuf,
-    /// Caminhos relativos à pasta da ferramenta.
-    pub files: Vec<String>,
-}
-
-// ---------------------------------------------------------------------------
 // Configuração e eventos
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
 pub struct CoreConfig {
-    /// Raiz do workspace: contém `tools/` e recebe os artefatos de integração.
+    /// Raiz do workspace: contém `.jysnexus/` e recebe os artefatos de integração.
     pub workspace_dir: PathBuf,
-    /// Normalmente `workspace_dir/tools`.
+    /// Normalmente `workspace_dir/tools` (auto-descoberta opcional).
     pub tools_dir: PathBuf,
-    /// Diretório de dados do app (SQLite).
+    /// Diretório de dados do app (`jysnexus.db` e `catalog.json`).
     pub data_dir: PathBuf,
 }
 
@@ -742,7 +691,7 @@ pub enum CoreEvent {
     },
 }
 
-/// Entrada de ferramenta recente (somente os recentes ficam no SQLite; §15.3).
+/// Entrada de ferramenta recente (armazenada no SQLite).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecentTool {

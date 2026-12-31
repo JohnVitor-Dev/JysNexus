@@ -17,10 +17,10 @@ pub enum CoreError {
     #[error("ferramenta não encontrada: {0}")]
     ToolNotFound(String),
 
-    #[error("manifesto inválido: {0}")]
+    #[error("ficha inválida: {0}")]
     InvalidManifest(String),
 
-    #[error("não há comando disponível para este sistema operacional ou interface: {0}")]
+    #[error("não há comando disponível para este sistema operacional ou ação: {0}")]
     UnsupportedOs(String),
 
     #[error("comando indisponível: {0}")]
@@ -44,9 +44,6 @@ pub enum CoreError {
     #[error("programa não executável: {0}")]
     ProgramNotExecutable(String),
 
-    #[error("programa escapa da pasta da ferramenta: {0}")]
-    ProgramEscapesTool(String),
-
     #[error("argumento inválido: {0}")]
     InvalidArgs(String),
 
@@ -62,11 +59,8 @@ pub enum CoreError {
     #[error("configuração inválida: {0}")]
     InvalidConfig(String),
 
-    #[error("já existe uma pasta com este id: {0}")]
+    #[error("já existe uma ferramenta com este id: {0}")]
     AlreadyExists(String),
-
-    #[error("template inválido: {0}")]
-    InvalidTemplate(String),
 
     #[error("erro de estado: {0}")]
     State(String),
@@ -94,14 +88,12 @@ impl CoreError {
             CoreError::CwdInvalid(_) => "cwd_invalid",
             CoreError::ProgramNotFound(_) => "program_not_found",
             CoreError::ProgramNotExecutable(_) => "program_not_executable",
-            CoreError::ProgramEscapesTool(_) => "program_escapes_tool",
             CoreError::InvalidArgs(_) => "invalid_args",
             CoreError::ActivationNotAllowed(_) => "activation_not_allowed",
             CoreError::IntegrationConflict(_) => "integration_conflict",
             CoreError::OrganizationConflict(_) => "organization_conflict",
             CoreError::InvalidConfig(_) => "invalid_config",
             CoreError::AlreadyExists(_) => "already_exists",
-            CoreError::InvalidTemplate(_) => "invalid_template",
             CoreError::State(_) => "state",
             CoreError::Internal(_) => "internal",
         }

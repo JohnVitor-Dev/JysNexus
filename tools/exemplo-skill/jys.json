@@ -1,15 +1,18 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "exemplo-skill",
   "name": "Exemplo Skill",
+  "type": "skill",
   "description": "Skill de demonstração que orienta agentes a inspecionar e resumir uma pasta de projeto.",
   "version": "0.1.0",
+  "status": "ready",
   "category": "exemplos",
+  "tags": ["skill", "documentacao"],
   "users": ["agent"],
-  "requirements": [],
-  "commands": {},
-  "permissions": ["filesystem:read"],
-  "interfaces": {
-    "skill": { "entry": "SKILL.md" }
+  "actions": {
+    "skill": {
+      "entry": "SKILL.md",
+      "instructions": "Instale ou copie para a pasta de skills do OpenCode ou Copilot."
+    }
   }
 }
