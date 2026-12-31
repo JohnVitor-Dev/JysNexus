@@ -126,4 +126,13 @@
   .button.secondary { background: var(--color-surface-2); color: var(--color-text); }
   .button:disabled { opacity: .45; cursor: not-allowed; }
   .muted { display: flex; align-items: center; gap: 7px; color: var(--color-text-muted); font-size: 12px; }
+  .prefs-content { gap: 16px; padding: 20px 24px 24px; }
+  .lead { padding: 13px 14px; border: 1px solid rgba(96,165,250,.16); border-radius: 10px; background: rgba(96,165,250,.06); font-size: 12px; line-height: 1.65; }
+  .field { gap: 7px; font-size: 12px; }
+  .field input { min-height: 40px; border-color: var(--color-border-strong); border-radius: 8px; background: rgba(15,17,23,.72); font-size: 11px; }
+  .field input:focus { border-color: var(--color-accent-hover); box-shadow: 0 0 0 3px rgba(139,92,246,.11); outline: none; }
+  .form-error { padding: 10px 12px; border: 1px solid rgba(248,113,113,.25); border-radius: 9px; background: var(--color-danger-soft); font-size: 12px; }
+  .form-actions { gap: 9px; }
+  .button { min-height: 38px; border-radius: 9px; font-size: 12px; }
+  .muted { min-height: 120px; justify-content: center; }
 </style>

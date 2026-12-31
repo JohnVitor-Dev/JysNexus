@@ -38,4 +38,14 @@
   .dialog-header h2 { font-size: 18px; }
   .icon-button { display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--color-text-muted); }
   .icon-button:hover { border-color: var(--color-border); background: var(--color-surface); color: var(--color-text); }
+  .backdrop { padding: clamp(12px, 3vw, 28px); background: rgba(5,7,12,.82); }
+  .dialog { border-color: rgba(87,95,120,.8); border-radius: 16px; background: linear-gradient(145deg, #171a22, #131620); }
+  .dialog-header { padding: 18px 22px; background: rgba(19,22,32,.96); }
+  .dialog-header h2 { font-size: 18px; letter-spacing: -.02em; }
+  .icon-button { width: 36px; height: 36px; border-radius: 9px; }
+  @media(max-width: 560px) {
+    .backdrop { place-items: end center; padding: 10px; }
+    .dialog { width: 100%; max-height: calc(100vh - 20px); border-radius: 16px 16px 12px 12px; }
+    .dialog-header { padding: 15px 17px; }
+  }
 </style>

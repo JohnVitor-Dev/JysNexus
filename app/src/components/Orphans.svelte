@@ -160,4 +160,38 @@
   .empty-state h3 { color: var(--color-text); font-size: 16px; }
   .empty-state p { font-size: 12px; }
   @media (max-width: 700px) { .orphans { padding: 24px 18px; } .section-heading { align-items: start; flex-direction: column; } }
+  .orphans { width: min(100%, 1200px); padding: clamp(24px, 4vw, 44px) clamp(18px, 4vw, 48px) 56px; }
+  .section-heading { align-items: center; margin-bottom: 28px; }
+  .eyebrow { font-size: 10px; letter-spacing: .14em; }
+  h2 { font-size: clamp(24px, 3vw, 29px); }
+  .section-description { max-width: 720px; font-size: 13px; line-height: 1.6; }
+  .count { padding: 7px 11px; background: rgba(23,26,34,.58); font-size: 11px; }
+  .orphan-list { gap: 14px; }
+  .orphan-card { gap: 12px; padding: 18px 20px; border-color: rgba(58,64,84,.84); border-radius: 14px; background: linear-gradient(145deg, rgba(30,34,48,.58), rgba(23,26,34,.92)); }
+  .orphan-card header { align-items: flex-start; }
+  .orphan-card h3 { font-size: 14px; }
+  .status-badge { padding: 3px 8px; border-radius: var(--radius-full); font-size: 10px; }
+  .status-badge[data-status='ready'] { background: var(--color-success-soft); color: var(--color-success); }
+  .status-badge[data-status='idea'] { color: var(--color-info); }
+  .status-badge[data-status='development'] { color: var(--color-info); }
+  .favorite-tag { padding: 4px 9px; font-size: 10px; }
+  .summary { max-width: 820px; font-size: 13px; line-height: 1.6; }
+  .chips span { padding: 4px 9px; font-size: 10px; }
+  .meta { font-size: 11px; }
+  .orphan-actions { gap: 9px; padding-top: 13px; }
+  .orphan-actions label { min-width: min(100%, 260px); flex: 1; }
+  .orphan-actions select { width: 100%; min-height: 38px; padding: 7px 10px; border-color: var(--color-border-strong); border-radius: 8px; font-size: 12px; }
+  .orphan-actions select:focus { border-color: var(--color-accent-hover); box-shadow: 0 0 0 3px rgba(139,92,246,.11); outline: none; }
+  .button { min-height: 37px; border-radius: 9px; font-size: 12px; }
+  .button.danger { border-color: rgba(248,113,113,.34); }
+  .button.danger:hover { border-color: rgba(248,113,113,.62); background: rgba(248,113,113,.2); }
+  .empty-state { padding: 68px 20px; background: rgba(23,26,34,.32); }
+  @media (max-width: 700px) {
+    .orphans { padding: 24px 18px 36px; }
+    .section-heading { gap: 12px; }
+    .orphan-card { padding: 16px; }
+    .orphan-actions { align-items: stretch; flex-direction: column; }
+    .orphan-actions label { width: 100%; }
+    .orphan-actions .button { width: 100%; }
+  }
 </style>

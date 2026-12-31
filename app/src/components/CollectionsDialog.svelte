@@ -172,4 +172,20 @@
   .button.secondary { background: var(--color-surface-2); color: var(--color-text); }
   .button.danger { border-color: rgba(248,113,113,.4); background: var(--color-danger-soft); color: var(--color-danger); }
   .muted { color: var(--color-text-muted); font-size: 12px; }
+  .collections-content { gap: 20px; padding: 20px 24px 24px; }
+  .collection-list { gap: 9px; }
+  .collection-list li { min-height: 56px; padding: 10px 12px; border-radius: 10px; background: rgba(23,26,34,.72); }
+  .collection-copy { gap: 3px; font-size: 13px; }
+  .collection-copy span { font-size: 12px; line-height: 1.45; }
+  .collection-actions { gap: 5px; }
+  .icon-button { width: 32px; height: 32px; border-radius: 8px; }
+  .collection-form { gap: 13px; padding-top: 18px; }
+  .collection-form h3 { font-size: 15px; }
+  .field { gap: 7px; font-size: 12px; }
+  .field input[type='text'] { min-height: 39px; border-color: var(--color-border-strong); border-radius: 8px; background: rgba(15,17,23,.72); font-size: 12px; }
+  .field input[type='text']:focus { border-color: var(--color-accent-hover); box-shadow: 0 0 0 3px rgba(139,92,246,.11); outline: none; }
+  .color-field input { width: 60px; height: 36px; border-radius: 8px; }
+  .form-actions { gap: 9px; }
+  .button { min-height: 38px; border-radius: 9px; font-size: 12px; }
+  .muted { font-size: 12px; }
 </style>

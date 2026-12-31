@@ -209,4 +209,28 @@
   .no-results { padding: 24px 14px; color: var(--color-text-muted); text-align: center; }
   .palette-footer { display: flex; justify-content: flex-end; gap: 17px; padding: 11px 16px; border-top: 1px solid var(--color-border); color: var(--color-text-faint); font-size: 10px; }
   .palette-footer span { display: inline-flex; align-items: center; gap: 5px; }
+  .palette-backdrop { align-items: flex-start; padding: clamp(48px, 12vh, 120px) 18px 20px; }
+  .palette { border-color: rgba(87,95,120,.75); border-radius: 16px; background: rgba(19,22,32,.98); box-shadow: 0 28px 80px rgba(0,0,0,.6), 0 0 0 1px rgba(139,92,246,.06); }
+  .palette-search { height: 68px; padding: 0 21px; }
+  input { font-size: 17px; }
+  .palette-options { min-height: 38px; padding: 7px 19px; font-size: 11px; }
+  .results { max-height: calc(min(70vh, 620px) - 148px); padding: 10px; }
+  .result { min-height: 58px; gap: 12px; padding: 9px 11px; border-radius: 10px; }
+  .result:hover, .result.active { border-color: rgba(167,139,250,.2); background: linear-gradient(90deg, rgba(139,92,246,.12), rgba(30,34,48,.78)); }
+  .result-mark { width: 36px; height: 36px; border: 1px solid rgba(139,92,246,.1); border-radius: 10px; }
+  .result-copy strong { font-size: 13px; }
+  .result-copy small { font-size: 11px; }
+  .result-kind { max-width: 130px; overflow: hidden; text-overflow: ellipsis; font-size: 10px; }
+  .no-results { padding: 36px 14px; }
+  .palette-footer { min-height: 39px; gap: 15px; padding: 9px 17px; background: rgba(15,17,23,.38); }
+  @media (max-width: 560px) {
+    .palette-backdrop { align-items: flex-start; padding: 32px 10px 10px; }
+    .palette { max-height: calc(100vh - 44px); border-radius: 13px; }
+    .palette-search { height: 58px; padding: 0 14px; }
+    .palette-options { padding-right: 13px; padding-left: 13px; }
+    .results { max-height: calc(100vh - 190px); }
+    .result { gap: 8px; padding: 8px; }
+    .result-kind { display: none; }
+    .palette-footer { justify-content: space-between; gap: 5px; padding-right: 10px; padding-left: 10px; }
+  }
 </style>
