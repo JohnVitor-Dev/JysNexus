@@ -15,15 +15,16 @@ async function openTool(name: string, bindings: AppBindings = createBindings()):
   await userEvent.click(screen.getByRole('button', { name: `Abrir ${name}` }));
 }
 
-describe('interface do JysNexus', () => {
+describe('interface do JysNexus (v2 — Catálogo)', () => {
   beforeEach(() => resetMock());
   afterEach(() => cleanup());
 
-  it('exibe o catálogo e combina os filtros de interface e usuário', async () => {
+  it('exibe o catálogo e combina os filtros por tipo, usuário e busca', async () => {
     render(App);
     await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
     expect(screen.getByRole('button', { name: 'Abrir Exemplo CLI' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Abrir Exemplo App' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Outro' })).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: 'CLI' }));
     expect(screen.getByRole('button', { name: 'Abrir Exemplo CLI' })).toBeInTheDocument();
@@ -51,11 +52,12 @@ describe('interface do JysNexus', () => {
     fireEvent.keyDown(palette, { key: 'ArrowDown' });
     fireEvent.keyDown(palette, { key: 'Enter' });
     expect(await screen.findByRole('heading', { name: /Exemplo CLI/ })).toBeInTheDocument();
+
+    const overviewTab = screen.getByRole('tab', { name: 'Visão geral' });
     const docsTab = screen.getByRole('tab', { name: 'Documentação' });
-    const runTab = screen.getByRole('tab', { name: 'Executar' });
-    fireEvent.keyDown(docsTab, { key: 'ArrowRight' });
-    expect(runTab).toHaveFocus();
-    expect(runTab).toHaveAttribute('aria-selected', 'true');
+    fireEvent.keyDown(overviewTab, { key: 'ArrowRight' });
+    expect(docsTab).toHaveFocus();
+    expect(docsTab).toHaveAttribute('aria-selected', 'true');
   });
 
   it('mostra ajuda por atalho e fecha com Escape', async () => {
@@ -64,7 +66,9 @@ describe('interface do JysNexus', () => {
     fireEvent.keyDown(window, { key: '?' });
     expect(await screen.findByRole('dialog', { name: 'Atalhos de teclado' })).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Atalhos de teclado' })).not.toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Atalhos de teclado' })).not.toBeInTheDocument(),
+    );
   });
 
   it('exibe avisos e erros em Problemas e atualiza o catálogo ao reescanear', async () => {
@@ -79,29 +83,87 @@ describe('interface do JysNexus', () => {
     await waitFor(() => expect(rescanTools).toHaveBeenCalledOnce());
   });
 
-  it('monta a requisição CLI, solicita aprovação e transmite os logs da execução', async () => {
-    const startRun = vi.fn(mockApi.startRun);
-    const confirmAndStartRun = vi.fn(mockApi.confirmAndStartRun);
-    const bindings = createBindings({ startRun, confirmAndStartRun });
+  it('adiciona ferramenta de pasta sem jys.json salvando ficha externa sem alterar a pasta', async () => {
+    const inspectFolder = vi.fn(mockApi.inspectFolder);
+    const addTool = vi.fn(mockApi.addTool);
+    const pickFolder = vi.fn(async () => 'C:/projetos/meu-utilitario');
+    const bindings = createBindings({ inspectFolder, addTool, pickFolder });
+    render(App, { props: { bindings } });
+    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
+
+    await userEvent.click(screen.getAllByRole('button', { name: /Adicionar ferramenta/ })[0]);
+    const dialog = await screen.findByRole('dialog', { name: 'Adicionar ferramenta' });
+    await userEvent.click(within(dialog).getByRole('button', { name: /Escolher pasta/ }));
+
+    await waitFor(() => expect(inspectFolder).toHaveBeenCalledWith('C:/projetos/meu-utilitario'));
+    expect(
+      within(dialog).getByText(/A ficha será salva no catálogo do JysNexus sem alterar nada na pasta/),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Id da ferramenta')).toHaveValue('meu-utilitario');
+    expect(within(dialog).getByLabelText('Nome')).toHaveValue('Meu Utilitario');
+
+    await userEvent.selectOptions(within(dialog).getByLabelText('Tipo'), 'other');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Adicionar ao catálogo' }));
+
+    await waitFor(() => expect(addTool).toHaveBeenCalled());
+    expect(await screen.findByRole('heading', { name: /Meu Utilitario/ })).toBeInTheDocument();
+    // Sem ações declaradas: não deve exibir botões de Rodar/Abrir/Instalar nem aba Logs
+    expect(screen.getByText('Sem ações declaradas')).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Logs' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Editar ficha/ })).toBeInTheDocument();
+  });
+
+  it('adiciona ferramenta de pasta com jys.json e mostra erro inline se id for duplicado', async () => {
+    const addTool = vi.fn(mockApi.addTool);
+    const bindings = createBindings({ addTool });
+    render(App, { props: { bindings } });
+    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
+
+    await userEvent.click(screen.getAllByRole('button', { name: /Adicionar ferramenta/ })[0]);
+    const dialog = await screen.findByRole('dialog', { name: 'Adicionar ferramenta' });
+    await userEvent.type(within(dialog).getByLabelText('Caminho da pasta'), 'C:/projetos/com-manifest');
+    await userEvent.click(within(dialog).getByRole('button', { name: /Ler pasta/ }));
+
+    expect(await within(dialog).findByText('jys.json encontrado')).toBeInTheDocument();
+    await userEvent.clear(within(dialog).getByLabelText('Id da ferramenta'));
+    await userEvent.type(within(dialog).getByLabelText('Id da ferramenta'), 'exemplo-cli');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Adicionar ao catálogo' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'Já existe uma ferramenta com esse id no catálogo.',
+    );
+
+    await userEvent.clear(within(dialog).getByLabelText('Id da ferramenta'));
+    await userEvent.type(within(dialog).getByLabelText('Id da ferramenta'), 'script-manifest');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Adicionar ao catálogo' }));
+    await waitFor(() => expect(addTool).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole('heading', { name: /Com Manifest/ })).toBeInTheDocument();
+  });
+
+  it('exige confirmação simples mostrando comando e diretório antes de rodar e transmite logs', async () => {
+    const runToolAction = vi.fn(mockApi.runToolAction);
+    const bindings = createBindings({ runToolAction });
     await openTool('Exemplo CLI', bindings);
-    await userEvent.click(screen.getByRole('tab', { name: 'Executar' }));
-    await userEvent.clear(screen.getByRole('textbox', { name: 'Nome a cumprimentar.' }));
-    await userEvent.type(screen.getByRole('textbox', { name: 'Nome a cumprimentar.' }), 'Lia');
-    await userEvent.click(within(screen.getByRole('tabpanel')).getByRole('button', { name: 'Executar' }));
-    await waitFor(() => expect(startRun).toHaveBeenCalledWith({
-      toolId: 'exemplo-cli',
-      args: { nome: 'Lia', maiusculas: false, vezes: '' },
-    }));
-    expect(await screen.findByRole('dialog', { name: 'Autorizar primeira execução' })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Confirmar e executar' }));
-    await waitFor(() => expect(confirmAndStartRun).toHaveBeenCalled());
-    expect(await screen.findByText(/Olá, Lia!/)).toBeInTheDocument();
-    expect(screen.getByRole('log')).toHaveTextContent('Execução iniciada');
+
+    const runButton = screen.getByRole('button', { name: /Rodar saudação/ });
+    await userEvent.click(runButton);
+
+    const confirm = await screen.findByRole('dialog', { name: /Confirmar execução/ });
+    expect(within(confirm).getByText('python main.py --nome mundo')).toBeInTheDocument();
+    expect(within(confirm).getByText('.')).toBeInTheDocument();
+    expect(runToolAction).not.toHaveBeenCalled();
+
+    await userEvent.click(within(confirm).getByRole('button', { name: 'Confirmar' }));
+    await waitFor(() => expect(runToolAction).toHaveBeenCalledWith({ toolId: 'exemplo-cli', action: 'run' }));
+
+    expect(await screen.findByText(/Olá, mundo!/)).toBeInTheDocument();
+    expect(screen.getByRole('log')).toHaveTextContent('Execução iniciada (run)');
     expect(screen.getByText('Concluída')).toBeInTheDocument();
   });
 
-  it('renderiza somente as abas disponíveis e sanitiza documentação não confiável', async () => {
+  it('abre ação open.path sem iframe jys-app:// e sanitiza documentação Markdown', async () => {
+    const openToolAction = vi.fn(mockApi.openToolAction);
     const bindings = createBindings({
+      openToolAction,
       readToolDoc: vi.fn(async (toolId: string) => ({
         toolId,
         source: 'readme' as const,
@@ -109,95 +171,86 @@ describe('interface do JysNexus', () => {
       })),
     });
     await openTool('Exemplo App', bindings);
-    expect(screen.getByRole('tab', { name: 'Tela' })).toBeInTheDocument();
-    expect(screen.queryByRole('tab', { name: 'Executar' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('tab', { name: 'Agentes' })).not.toBeInTheDocument();
+
+    expect(screen.queryByRole('tab', { name: 'Tela' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Logs' })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /Abrir checklist/ }));
+    await waitFor(() => expect(openToolAction).toHaveBeenCalledWith('exemplo-app'));
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Documentação' }));
     expect(await screen.findByRole('heading', { name: 'Seguro' })).toBeInTheDocument();
     expect(document.querySelector('script')).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('tab', { name: 'Tela' }));
-    expect(await screen.findByTitle('Checklist de exemplo')).toHaveAttribute('sandbox', 'allow-scripts');
   });
 
-  it('apresenta sucesso, conflito e erro no fluxo de integração', async () => {
-    const setActivation = vi.fn()
+  it('aplica e trata conflito de configuração MCP sempre com confirmação explícita', async () => {
+    const applyMcpConfig = vi
+      .fn()
       .mockResolvedValueOnce({
         agent: 'opencode' as const,
         kind: 'mcp' as const,
         state: 'active' as const,
-        interfaceAvailable: true,
-        message: 'Ativada.',
+        available: true,
+        message: 'Configuração MCP aplicada.',
         targetPath: '.opencode/opencode.json',
-        entryKey: 'jysnexus-exemplo-mcp',
+        entryKey: 'exemplo-mcp',
       })
       .mockResolvedValueOnce({
         agent: 'copilot' as const,
         kind: 'mcp' as const,
         state: 'conflict' as const,
-        interfaceAvailable: true,
+        available: true,
         message: 'A entrada existente foi modificada.',
         targetPath: '.mcp.json',
-      })
-      .mockRejectedValueOnce(new Error('Configuração inválida.'));
-    const bindings = createBindings({ setActivation });
+        entryKey: 'exemplo-mcp',
+      });
+    const bindings = createBindings({ applyMcpConfig });
     await openTool('Exemplo MCP', bindings);
-    await userEvent.click(screen.getByRole('tab', { name: 'Agentes' }));
 
-    const opencodeSwitch = await screen.findByRole('switch', { name: 'Ativar mcp para OpenCode' });
-    await userEvent.click(opencodeSwitch);
-    expect(await screen.findByText('Ativada.')).toBeInTheDocument();
-    expect(screen.getByRole('switch', { name: 'Desativar mcp para OpenCode' })).toHaveAttribute('aria-checked', 'true');
+    await userEvent.click(await screen.findByRole('button', { name: 'Aplicar no OpenCode' }));
+    const confirmOpenCode = await screen.findByRole('dialog', { name: 'Aplicar MCP no OpenCode' });
+    expect(within(confirmOpenCode).getByText('.opencode/opencode.json')).toBeInTheDocument();
+    expect(within(confirmOpenCode).getByText('exemplo-mcp')).toBeInTheDocument();
+    await userEvent.click(within(confirmOpenCode).getByRole('button', { name: 'Confirmar' }));
+    await waitFor(() => expect(applyMcpConfig).toHaveBeenCalledWith('exemplo-mcp', 'opencode'));
+    expect(await screen.findByRole('button', { name: 'Remover do OpenCode' })).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole('switch', { name: 'Ativar mcp para GitHub Copilot' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Aplicar no GitHub Copilot' }));
+    const confirmCopilot = await screen.findByRole('dialog', { name: 'Aplicar MCP no GitHub Copilot' });
+    await userEvent.click(within(confirmCopilot).getByRole('button', { name: 'Confirmar' }));
     expect(await screen.findAllByText('A entrada existente foi modificada.')).toHaveLength(2);
     expect(screen.getByText('Conflito')).toBeInTheDocument();
-
-    const opencodeAgain = screen.getByRole('switch', { name: 'Desativar mcp para OpenCode' });
-    await userEvent.click(opencodeAgain);
-    expect(await screen.findByText('Configuração inválida.')).toBeInTheDocument();
-    expect(setActivation).toHaveBeenCalledTimes(3);
   });
 
-  it('valida o id do scaffold e chama a API com os campos do formulário', async () => {
-    const scaffoldTool = vi.fn(mockApi.scaffoldTool);
-    const bindings = createBindings({ scaffoldTool });
-    render(App, { props: { bindings } });
-    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
-    await userEvent.click(screen.getAllByRole('button', { name: 'Nova ferramenta' })[0]);
-    const dialog = await screen.findByRole('dialog', { name: 'Nova ferramenta' });
-    await userEvent.type(within(dialog).getByLabelText('Id da ferramenta'), 'Id inválido');
-    expect(within(dialog).getByRole('button', { name: 'Criar ferramenta' })).toBeDisabled();
-    await userEvent.clear(within(dialog).getByLabelText('Id da ferramenta'));
-    await userEvent.type(within(dialog).getByLabelText('Id da ferramenta'), 'nova-ferramenta');
-    await userEvent.type(within(dialog).getByLabelText('Nome'), 'Nova ferramenta');
-    await userEvent.type(within(dialog).getByLabelText('Descrição'), 'Descrição de exemplo.');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Criar ferramenta' }));
-    await waitFor(() => expect(scaffoldTool).toHaveBeenCalledWith({
-      template: 'cli-python',
-      id: 'nova-ferramenta',
-      name: 'Nova ferramenta',
-      description: 'Descrição de exemplo.',
-      category: 'ferramentas',
-      users: ['human'],
-    }));
-    expect(await screen.findByText('nova-ferramenta · ferramentas')).toBeInTheDocument();
+  it('instala via link e copia skill para pasta após confirmação explícita', async () => {
+    const installSkill = vi.fn(mockApi.installSkill);
+    const copySkill = vi.fn(mockApi.copySkill);
+    const bindings = createBindings({ installSkill, copySkill });
+    await openTool('Exemplo Skill', bindings);
+
+    await userEvent.click(await screen.findByRole('button', { name: /Instalar no OpenCode \(link\)/ }));
+    const installDialog = await screen.findByRole('dialog', { name: 'Instalar skill no OpenCode' });
+    await userEvent.click(within(installDialog).getByRole('button', { name: 'Confirmar' }));
+    await waitFor(() => expect(installSkill).toHaveBeenCalledWith('exemplo-skill', 'opencode'));
+
+    await userEvent.click(screen.getByRole('button', { name: /Copiar para GitHub Copilot/ }));
+    const copyDialog = await screen.findByRole('dialog', { name: 'Copiar skill para pasta' });
+    await userEvent.click(within(copyDialog).getByRole('button', { name: 'Confirmar' }));
+    await waitFor(() => expect(copySkill).toHaveBeenCalledWith('exemplo-skill', '.github/skills'));
   });
 
-  it('mostra inline o erro de id duplicado devolvido pelo scaffold', async () => {
-    const scaffoldTool = vi.fn(mockApi.scaffoldTool).mockRejectedValue({
-      code: 'already_exists',
-      message: 'Já existe uma ferramenta com esse id.',
-    });
-    const bindings = createBindings({ scaffoldTool });
-    render(App, { props: { bindings } });
-    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
-    await userEvent.click(screen.getAllByRole('button', { name: 'Nova ferramenta' })[0]);
-    const dialog = await screen.findByRole('dialog', { name: 'Nova ferramenta' });
-    await userEvent.type(within(dialog).getByLabelText('Id da ferramenta'), 'exemplo-cli');
-    await userEvent.type(within(dialog).getByLabelText('Nome'), 'Duplicada');
-    await userEvent.type(within(dialog).getByLabelText('Descrição'), 'Ferramenta duplicada.');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Criar ferramenta' }));
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Já existe uma ferramenta com esse id.');
-    expect(dialog).toBeInTheDocument();
+  it('remove ferramenta do catálogo com confirmação clara de que a pasta não será apagada', async () => {
+    const removeTool = vi.fn(mockApi.removeTool);
+    const bindings = createBindings({ removeTool });
+    await openTool('Exemplo App', bindings);
+
+    await userEvent.click(screen.getByRole('button', { name: /Remover do catálogo/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Remover do catálogo' });
+    expect(within(dialog).getByText(/não será apagada/i)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Confirmar remoção' }));
+
+    await waitFor(() => expect(removeTool).toHaveBeenCalledWith('exemplo-app'));
+    expect(await screen.findByRole('heading', { name: 'Catálogo de ferramentas' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Abrir Exemplo App' })).not.toBeInTheDocument();
   });
 
   it('oculta ferramentas arquivadas por padrão e permite mostrá-las', async () => {
@@ -225,11 +278,12 @@ describe('interface do JysNexus', () => {
     await userEvent.click(await screen.findByRole('tab', { name: 'Organização' }));
     await userEvent.selectOptions(screen.getByLabelText('Status da ferramenta'), 'ready');
     await userEvent.click(screen.getByLabelText('Estudos'));
+    await userEvent.clear(screen.getByLabelText('Tags'));
     await userEvent.type(screen.getByLabelText('Tags'), 'python, automacao');
     await userEvent.click(screen.getByRole('button', { name: /Salvar organização/ }));
     expect(await screen.findByText('Organização salva.')).toBeInTheDocument();
     expect(screen.getByText('Pronta', { selector: '.badge' })).toBeInTheDocument();
-    expect(screen.getByText('python')).toBeInTheDocument();
+    expect(screen.getByText('automacao')).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: 'Editar página' }));
     await userEvent.type(screen.getByLabelText('Para que serve'), 'Serve para testar.');
