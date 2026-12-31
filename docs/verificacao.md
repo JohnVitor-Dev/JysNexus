@@ -97,3 +97,24 @@ Cobertura nova:
 - **UI (`app/tests/app.test.ts`):** arquivadas ocultas + toggle; criação de coleção, edição de status/coleções/tags e página com pendências (marcar/desmarcar); relações usa/usada por; favoritos e recentes no topo; visão de órfãos e religação; Ctrl+K com tag, anotação e documentação mostrando origem; atalhos pasta/editor/terminal e diálogo de Preferências com validação de JSON.
 
 Observações: recentes ficam no SQLite (`recent_tools`, `user_version` 2); toda a demais organização em `<workspace>/.jysnexus/organization.json` (versionável, fora do `.gitignore`). Persistência real em disco testada no core; a interação visual completa na janela nativa continua coberta por testes de UI + bridge, sem smoke visual interativo dedicado.
+
+
+## 8. Refatoração para Catálogo (v2) — 2026-12-31
+
+### Commits integrados em `master`
+- `17dfb2c` — Fase 1: plano em `docs/refatoracao-catalogo.md`, atualização de `AGENTS.md`, `docs/arquitetura.md`, `docs/jys-json.md` e `docs/jys.schema.json`.
+- `2dfbc53` — Recuperação da coleção `Key OpenCode` de `design-fase4/.jysnexus/organization.json` antes da limpeza segura dos 5 worktrees anteriores.
+- `8e9f003` — **R1** (`gemini-helium` médio): modelo v2, ficha informativa (apenas `id`, `name`, `type` obrigatórios; campos desconhecidos permitidos; leitura tolerante de v1 legado), `catalog.rs` (`<data_dir>/catalog.json` para pastas em qualquer lugar + fichas externas sem alterar a pasta), `discovery.rs` (`scan_catalog`, `inspect_folder`, `read_doc`), remoção de `scaffold.rs` + `templates/` e migração das 4 fichas em `tools/exemplo-*/jys.json`.
+- `3abdb34` — **R2** (`gemini-helium` médio): execução direta (`open`/`run`/`install`) sem aprovação por hash SHA-256, migração SQLite v2 → v3 removendo `tool_approvals`, integrações MCP (copiar/aplicar via `actions.mcp.config` com merge JSONC seguro) e Skill (instalar link/junction e copiar para pasta sem sobrescrever), organização/busca ampliada e fachada `Core`.
+- `c7e4751` — **R3** (`gemini-4-neon` médio): interface Svelte 5 v2 (`AddToolDialog.svelte`, remoção de `ScaffoldDialog`, aba Tela, formulário CLI, permissões e hash de aprovação; ações opcionais só quando declaradas com confirmação simples; filtros por tipo; `tokens.css`, fonte Inter, teclado e organização preservados).
+- `4fd5f71` — **R4** (`gemini-4-hydrogen` médio): ponte Tauri v2 espelhando `app/src/lib/api.ts`, adição de `tauri-plugin-dialog` (`pick_folder`), remoção de `protocol.rs` (`jys-app://`) e comandos obsoletos.
+
+### Verificação final em `master`
+| Check | Resultado |
+| --- | --- |
+| `cargo test --workspace` | **63/63 passando** (60 testes em `jysnexus-core` + 3 testes de contrato em `src-tauri/tests/bridge.rs`) |
+| `npm run check` (`svelte-check`) | **0 erros, 0 avisos** |
+| `npm run test` (`vitest`) | **20/20 testes passando** |
+| `npm run tauri build` | **Sucesso** — `target/release/jysnexus-app.exe`, `JysNexus_0.1.0_x64_en-US.msi` (5.81 MiB) e `JysNexus_0.1.0_x64-setup.exe` (4.30 MiB) |
+
+Limitações conhecidas: verificação nativa em Linux segue pendente neste host Windows (código específico de Linux isolado por `cfg` e lógica compartilhada coberta por testes unitários).
