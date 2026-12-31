@@ -1,0 +1,21 @@
+# {{NAME}}
+
+{{DESCRIPTION}}
+
+Tela própria criada a partir do template `app-html` do JysNexus: HTML/CSS/JS autocontido,
+executado dentro de um iframe sandbox do aplicativo.
+
+## O que demonstra
+
+- `interfaces.app.entry` apontando para `ui/index.html`.
+- Tela autocontida, sem rede e sem dependências externas.
+- Interatividade local: adicionar tarefas, concluir, remover e acompanhar o progresso.
+
+## Permissões
+
+Nenhuma. A tela não acessa rede, arquivos do host nem o contexto do aplicativo.
+
+## Desenvolvimento
+
+Edite `ui/index.html` e recarregue a aba **Tela** no detalhe da ferramenta. O HTML é servido
+pelo protocolo `jys-app` da casca Tauri, restrito à pasta desta ferramenta.
