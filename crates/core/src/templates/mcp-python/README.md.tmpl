@@ -1,0 +1,34 @@
+# {{NAME}}
+
+{{DESCRIPTION}}
+
+Servidor MCP criado a partir do template `mcp-python` do JysNexus: Python puro, transporte
+stdio e uma mensagem JSON-RPC 2.0 por linha, sem dependências externas.
+
+## Ferramentas expostas
+
+| Nome | Argumentos | Resultado |
+| --- | --- | --- |
+| `echo` | `texto` (string), `prefixo` (string, opcional) | `prefixo + texto`. |
+| `soma` | `a` (número), `b` (número) | Soma dos dois números. |
+
+## Métodos suportados
+
+- `initialize` — handshake; devolve `protocolVersion`, `capabilities.tools` e `serverInfo`.
+- `notifications/initialized` — notificação, sem resposta.
+- `ping` — devolve `{}`.
+- `tools/list` — lista as ferramentas com `inputSchema` JSON Schema.
+- `tools/call` — executa `echo` ou `soma`.
+
+Erros de protocolo usam os códigos JSON-RPC padrão (`-32700`, `-32600`, `-32601`,
+`-32602`, `-32603`). Erros de ferramenta voltam como `result` com `isError: true`.
+
+## Uso no JysNexus
+
+A ferramenta não tem botão **Executar**: o comando é declarado em
+`commands.windows.mcp` (`python server.py`) e `commands.linux.mcp` (`python3 server.py`).
+Na aba **Agentes**, ative a integração MCP para OpenCode ou GitHub Copilot.
+
+## Requisitos
+
+Python 3.11+ (informativo; o JysNexus não instala dependências).

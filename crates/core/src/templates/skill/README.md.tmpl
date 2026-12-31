@@ -1,0 +1,24 @@
+# {{NAME}}
+
+{{DESCRIPTION}}
+
+Skill para agentes de IA criada a partir do template `skill` do JysNexus. O conteúdo está
+em `SKILL.md`, com frontmatter YAML (`name` igual ao `id` e `description`).
+
+## O que demonstra
+
+- `interfaces.skill.entry` apontando para `SKILL.md`.
+- `commands: {}` — a ferramenta não executa processo; apenas orienta o agente.
+- Ativação cria um link/junction da pasta `tools/{{ID}}` em `.opencode/skills/{{ID}}`
+  (OpenCode) ou `.github/skills/{{ID}}` (Copilot), sem copiar nem alterar os arquivos de
+  origem.
+
+## Permissões
+
+`filesystem:read` — declarativa na v1; a skill apenas lê a estrutura do projeto.
+
+## Uso no JysNexus
+
+Abra o detalhe da ferramenta, vá em **Agentes** e ative a skill para o agente desejado.
+A desativação remove apenas o link criado pelo JysNexus; se o caminho tiver sido trocado
+por uma pasta real, a remoção é recusada com conflito.
