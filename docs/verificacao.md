@@ -66,6 +66,10 @@ Execução real de `python server.py` em `tools/exemplo-mcp` (JSON-RPC por linha
 
 O binário release foi iniciado com `JYSNEXUS_HOME` apontando para workspace temporário e permaneceu vivo até ser encerrado pelo smoke (sem crash na abertura).
 
+## 5.1 Correção pós-QA (tela `app` em branco no Windows)
+
+O `wry`/WebView2 reverte `http://jys-app.localhost/...` para `jys-app://localhost/...` antes de chamar o handler do protocolo; o handler tratava `localhost` como id de ferramenta e respondia 404. `extract_tool_and_path` passou a aceitar `localhost` e `jys-app.localhost` como hosts do protocolo nas duas plataformas, com teste de regressão em `src-tauri/tests/bridge.rs` (`f668baf`).
+
 ## 6. Riscos e pendências residuais
 
 - **Linux nativo não verificado:** todo o código específico de Linux (symlinks, permissões de execução, `jys-app://localhost`, dependências WebKitGTK) está isolado por `cfg` e coberto por testes de lógica independentes de SO, mas não foi compilado/executado em host Linux.
