@@ -1,221 +1,183 @@
-# Manifesto `jys.json` — esquema v1
+# Ficha `jys.json` — esquema v2
 
-Cada pasta diretamente dentro de `tools/` é uma ferramenta independente e precisa de um arquivo `jys.json` na raiz. O contrato legível por máquina está em [`jys.schema.json`](jys.schema.json) (JSON Schema Draft 2020-12). Este documento explica a semântica e as regras que o JSON Schema sozinho não consegue expressar; em caso de divergência, o validador do core e os testes são a referência de execução, e ambos devem ser atualizados junto com este contrato.
+O JysNexus é apenas um catálogo: o arquivo `jys.json` é uma **ficha informativa opcional** que descreve a ferramenta e, se o autor quiser, declara atalhos para abrir, rodar ou instalar.
 
-- `schemaVersion` atual: **1**.
+- **O arquivo `jys.json` não é obrigatório.** Uma pasta sem `jys.json` pode ser adicionada ao catálogo normalmente — nesse caso o Nexus guarda a ficha fora da pasta da ferramenta (`<data_dir>/catalog.json`), sem nunca criar ou exigir arquivos dentro dela.
+- **A ferramenta pode ficar em qualquer pasta do computador** (dentro ou fora de `tools/`).
+- **Apenas `id`, `name` e `type` são obrigatórios.** Todos os demais campos são opcionais.
+- **Campos desconhecidos são permitidos** e não invalidam a ficha, pois o Nexus nunca dita como uma ferramenta funciona.
 - Codificação: UTF-8, limite de 256 KiB.
-- Campos desconhecidos são **erro** (pegam erros de digitação cedo). Novos campos exigem atualização do schema.
-- Todos os campos de topo listados abaixo são obrigatórios, mesmo quando vazios (`requirements: []`, `commands: {}`, `permissions: []`).
-- O `id` precisa ser igual ao nome da pasta. Ex.: `tools/meu-leitor/jys.json` → `"id": "meu-leitor"`.
-- Caminhos relativos usam `/`, não começam com `/`, não contêm `\`, `:` nem segmentos `.` ou `..`. O core canonicaliza e confirma que o caminho final permanece dentro da pasta da ferramenta.
+- O contrato legível por máquina está em [`jys.schema.json`](jys.schema.json) (JSON Schema Draft 2020-12).
 
-## Exemplo completo
-
-`tools/meu-leitor/jys.json`:
+## Exemplo mínimo válido
 
 ```json
 {
-  "schemaVersion": 1,
+  "id": "minha-ferramenta",
+  "name": "Minha Ferramenta",
+  "type": "cli"
+}
+```
+
+## Exemplo completo
+
+```json
+{
+  "schemaVersion": 2,
   "id": "meu-leitor",
   "name": "Meu Leitor",
-  "description": "Lê textos e devolve um resumo simples.",
-  "version": "0.1.0",
+  "type": "cli",
+  "description": "Lê textos locais e gera um resumo rápido no terminal.",
+  "version": "0.2.0",
+  "status": "ready",
   "category": "produtividade",
+  "tags": ["python", "resumo", "texto"],
   "users": ["human", "agent"],
-  "requirements": ["Python 3.11+"],
-  "commands": {
-    "windows": { "run": ["python", "main.py"], "cwd": "." },
-    "linux": { "run": ["python3", "main.py"], "cwd": "." }
-  },
-  "permissions": ["filesystem:read"],
-  "interfaces": {
-    "cli": {
-      "args": [
-        {
-          "name": "texto",
-          "flag": "--texto",
-          "kind": "string",
-          "required": true,
-          "description": "Texto a resumir."
-        },
-        {
-          "name": "maiusculas",
-          "flag": "--maiusculas",
-          "kind": "boolean",
-          "default": false,
-          "description": "Converte a saída para maiúsculas."
-        }
-      ]
+  "link": "https://github.com/usuario/meu-leitor",
+  "notes": "Requer Python 3.11+. Aceita `--texto` e `--maiusculas`.",
+  "actions": {
+    "open": {
+      "label": "Abrir pasta de exemplos",
+      "path": "exemplos"
     },
-    "mcp": { "transport": "stdio" },
-    "app": { "entry": "ui/index.html", "title": "Leitor" },
-    "skill": { "entry": "SKILL.md" }
+    "run": {
+      "label": "Rodar resumo",
+      "command": ["python", "main.py"],
+      "cwd": "."
+    },
+    "install": {
+      "label": "Instalar dependências",
+      "instructions": "Instale os pacotes Python com `pip install -r requirements.txt`.",
+      "command": ["pip", "install", "-r", "requirements.txt"]
+    }
   }
 }
 ```
 
-## Campos de topo
+## Campos da ficha
 
-| Campo | Tipo | Obrigatório | Regras |
+| Campo | Tipo | Obrigatório | Regras / Descrição |
 | --- | --- | --- | --- |
-| `schemaVersion` | inteiro | sim | Deve ser `1`. |
-| `id` | string | sim | kebab-case (`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`), 2–48 caracteres; igual ao nome da pasta; único no workspace. |
-| `name` | string | sim | 1–80 caracteres. |
-| `description` | string | sim | 1–280 caracteres; aparece no card e na busca. |
-| `version` | string | sim | SemVer 2.0.0 (`MAJOR.MINOR.PATCH`, pré-release/build opcionais). |
-| `category` | string | sim | Mesmo padrão de `id` (kebab-case), 2–48 caracteres. Ex.: `produtividade`, `exemplos`, `automacao`. |
-| `users` | string[] | sim | 1 ou 2 itens únicos de `human`, `agent`. |
-| `requirements` | string[] | sim | Até 20 strings únicas de 1–120 caracteres; informativo na v1 (não instala nem bloqueia). |
-| `commands` | objeto | sim | Mapa `windows` / `linux`; pode ser `{}`. Ver abaixo. |
-| `permissions` | string[] | sim | Até 12 itens únicos do enum de permissões. Pode ser `[]`. |
-| `interfaces` | objeto | sim | Pelo menos uma chave entre `app`, `cli`, `mcp`, `skill`; chaves desconhecidas são erro. |
+| `id` | `string` | **sim** | Identificador único no catálogo em kebab-case (`^[a-z0-9]+(?:-[a-z0-9]+)*$`), 2–64 caracteres. Não precisa ser igual ao nome da pasta. |
+| `name` | `string` | **sim** | Nome de exibição, 1–100 caracteres. |
+| `type` | `string` | **sim** | Tipo principal: `"app"`, `"cli"`, `"mcp"`, `"skill"` ou `"other"`. |
+| `schemaVersion` | `integer` | não | Versão do esquema; padrão `2` quando omitido. Fichas legadas com `schemaVersion: 1` são lidas com compatibilidade e aviso `legacy_schema_v1`. |
+| `description` | `string` | não | Descrição curta exibida no card e na busca (até 500 caracteres). |
+| `version` | `string` | não | Texto livre de versão (ex.: `"0.1.0"`, `"2026.1"`, `"beta"`), até 64 caracteres. |
+| `status` | `string` | não | `"idea"`, `"development"`, `"ready"` ou `"archived"`. Padrão: `"development"`. |
+| `category` | `string` | não | Categoria livre curta (até 64 caracteres). |
+| `tags` | `string[]` | não | Lista livre de tags (até 32 itens, cada um até 32 caracteres). |
+| `users` | `string[]` | não | Quem usa a ferramenta: subconjunto único de `["human", "agent"]`. |
+| `link` | `string` | não | Link externo ou URL de repositório (até 512 caracteres). |
+| `notes` | `string` | não | Notas livres em Markdown (até 64 KiB). |
+| `actions` | `object` | não | Ações opcionais que o Nexus oferece como botões/painéis. Sem ação declarada, o botão não aparece. |
 
-### `commands`
+## Ações opcionais (`actions`)
+
+Todas as chaves dentro de `actions` são opcionais e independentes do `type`.
+
+### `actions.open` — abrir programa, arquivo, pasta ou URL
 
 ```json
-"commands": {
-  "windows": {
-    "run": ["python", "main.py"],
-    "mcp": ["python", "server.py"],
-    "cwd": "."
-  },
-  "linux": {
-    "run": ["python3", "main.py"],
-    "cwd": "."
+"open": {
+  "label": "Abrir aplicativo",
+  "path": "ui/index.html"
+}
+```
+
+ou executando um programa:
+
+```json
+"open": {
+  "label": "Abrir GUI",
+  "command": ["meu-app.exe"],
+  "cwd": "."
+}
+```
+
+- `label` (opcional): texto do botão (padrão: `"Abrir"`).
+- `path` (opcional): caminho relativo à pasta da ferramenta, caminho absoluto ou URL `http`/`https`, aberto via aplicativo padrão do sistema.
+- `command` (opcional): `argv` (`string[]`, 1–64 itens), executado diretamente sem shell após confirmação simples.
+- `cwd` (opcional): diretório de trabalho para `command` (padrão: pasta da ferramenta).
+- Requer `path` ou `command`.
+
+### `actions.run` — rodar comando de CLI
+
+```json
+"run": {
+  "label": "Rodar saudação",
+  "command": ["python", "main.py", "--nome", "mundo"],
+  "cwd": "."
+}
+```
+
+- `label` (opcional): texto do botão (padrão: `"Rodar"`).
+- `command` (obrigatório quando `run` está presente): `argv` (`string[]`, 1–64 itens), executado diretamente sem shell após confirmação simples mostrando comando e diretório.
+- `cwd` (opcional): diretório de trabalho (padrão: pasta da ferramenta).
+
+### `actions.install` — instruções e/ou comando de instalação
+
+```json
+"install": {
+  "label": "Instalar dependências",
+  "instructions": "Requer Node 20+.\n\n```bash\nnpm install\n```",
+  "command": ["npm", "install"],
+  "cwd": "."
+}
+```
+
+- `label` (opcional): texto do botão (padrão: `"Instalar"`).
+- `instructions` (opcional): passos em Markdown exibidos ao usuário.
+- `command` (opcional): `argv` (`string[]`) executado após confirmação simples.
+- `cwd` (opcional): diretório de trabalho para `command` (padrão: pasta da ferramenta).
+- Requer `instructions` ou `command`.
+
+### `actions.mcp` — configuração e instruções de MCP
+
+```json
+"mcp": {
+  "serverName": "exemplo-mcp",
+  "instructions": "Adicione este servidor ao OpenCode ou GitHub Copilot.",
+  "config": {
+    "command": "python",
+    "args": ["server.py"]
   }
 }
 ```
 
-- Chaves permitidas: `windows`, `linux`.
-- Cada SO aceita `run`, `mcp` e `cwd`; exige ao menos `run` ou `mcp`.
-- `run`: `argv` (1–64 strings de 1–1024 caracteres), executado **sem shell**. É o comando base para executar a ferramenta e para a interface `cli` (os argumentos do formulário são anexados ao final).
-- `mcp`: `argv` opcional para o servidor MCP stdio. Se ausente, a ativação MCP usa `run`.
-- `cwd`: caminho relativo (ou `"."`) dentro da pasta da ferramenta; padrão `"."`. É o diretório de trabalho e a base para resolver `argv[0]` relativo.
-- Se o SO atual não tem o comando necessário, a ferramenta continua válida e listada, mas executar/ativar MCP fica desabilitado com a explicação "sem comando para este sistema operacional" (warning `unsupported_os`).
-- Ferramenta só com `mcp` (sem `run`) não tem botão Executar; só ativação MCP.
-- Ferramentas só de `skill` ou `app` podem ter `commands: {}`.
-- Interface `cli` exige ao menos um `commands.<so>.run` em `windows` ou `linux`; ter somente `mcp` não satisfaz a interface CLI (erro `missing_command`).
-- Interface `mcp` exige ao menos um comando MCP efetivo em `windows` ou `linux` (`commands.<so>.mcp`, ou `run` quando `mcp` não existe); sem nenhum, erro `missing_command`.
+- `serverName` (opcional): nome da chave no arquivo de config do agente (padrão: `id` da ferramenta).
+- `instructions` (opcional): instruções em Markdown.
+- `config` (opcional): objeto JSON com o trecho de configuração do servidor MCP. O Nexus exibe para cópia e oferece aplicar nos arquivos dos agentes (OpenCode / Copilot) sempre com confirmação explícita e merge seguro, sem apagar configurações existentes.
+- Requer `config` ou `instructions`.
 
-#### Resolução de `argv[0]` (execução e MCP)
-
-O core resolve `argv[0]` antes de executar ou de gravar config de MCP (detalhes normativos em `docs/arquitetura.md` §5.1.1):
-
-- **Nome simples** (`python`, `node`): buscado somente no `PATH` herdado, nunca no `cwd`. No Windows valem apenas extensões nativas `.exe`/`.com` (via `PATHEXT`; `.bat`/`.cmd` são rejeitados para não invocar shell). No Linux o arquivo precisa ser regular e ter bit de execução.
-- **Caminho relativo** (`bin/app`, `./app`, `bin/app.exe`): resolvido contra o `cwd` resolvido (`cwd.join(argv[0])`), canonicalizado e confinado à pasta da ferramenta. No Windows, `bin/app` tenta `bin/app.exe` e depois `bin/app.com`; no Linux, usa o arquivo exato `bin/app` (com bit `x`). Ex.: `cwd: "."` + `argv[0]: "bin/app"` → `<tool>/bin/app.exe` no Windows e `<tool>/bin/app` no Linux. Com `cwd: "dist"`, `argv[0]: "bin/app"` → `<tool>/dist/bin/app[.exe]`.
-- **Caminho absoluto**: usado como está, com as mesmas verificações de executabilidade do SO.
-- O caminho absoluto resolvido substitui `argv[0]` no spawn e é o `command` gravado na ativação MCP; o `cwd` gravado também é absoluto. Falhas retornam `CwdInvalid`, `ProgramNotFound`, `ProgramNotExecutable` ou `ProgramEscapesTool` antes de qualquer efeito colateral.
-
-### `permissions`
-
-Valores aceitos:
-
-| Permissão | Significado |
-| --- | --- |
-| `filesystem:read` | Lê arquivos do projeto/usuário. |
-| `filesystem:write` | Cria, altera ou remove arquivos. |
-| `network` | Acessa a rede. Em telas `app`, libera `connect-src`; sem ela, a CSP bloqueia rede. |
-| `process:spawn` | Inicia processos filhos. |
-| `environment:read` | Lê variáveis de ambiente (que podem conter segredos). |
-| `clipboard` | Lê ou escreve a área de transferência. |
-
-As permissões são exibidas no detalhe e no diálogo de confirmação. Na v1, para comandos CLI/MCP são declarativas (não há sandbox de SO); para telas `app`, `network` é aplicada pela CSP do protocolo `jys-app`.
-
-### `interfaces`
-
-Pelo menos uma interface é obrigatória. Todas são opcionais individualmente e podem coexistir.
-
-#### `app` — tela própria
+### `actions.skill` — skill para agentes
 
 ```json
-"app": { "entry": "ui/index.html", "title": "Meu Painel" }
-```
-
-- `entry` (obrigatório): HTML relativo à pasta da ferramenta.
-- `title` (opcional): título curto da aba (1–60 caracteres); padrão é o nome da ferramenta.
-- A tela é servida em iframe sandbox (`allow-scripts`, sem same-origin) pelo protocolo `jys-app://` da casca Tauri. Recursos locais relativos ao HTML funcionam; não há acesso ao contexto Tauri.
-- `entry` inexistente gera warning `missing_app_entry`; a aba é desabilitada com a explicação.
-
-#### `cli` — comando com argumentos
-
-```json
-"cli": {
-  "args": [
-    { "name": "texto", "flag": "--texto", "kind": "string", "required": true, "description": "Texto de entrada." },
-    { "name": "n", "flag": "-n", "kind": "boolean", "default": false }
-  ]
+"skill": {
+  "entry": "SKILL.md",
+  "instructions": "Instale como link ou copie para a pasta de skills do agente."
 }
 ```
 
-Cada argumento:
+- `entry` (opcional): arquivo principal da skill (padrão: `"SKILL.md"` se existir na pasta).
+- `instructions` (opcional): instruções em Markdown.
+- O Nexus oferece **instalar (link/junction)** ou **copiar** para a pasta do agente (`.opencode/skills/<id>`, `.github/skills/<id>` ou pasta escolhida), sempre com confirmação e sem sobrescrever nada existente.
 
-| Campo | Regras |
-| --- | --- |
-| `name` | Obrigatório; `^[A-Za-z_][A-Za-z0-9_-]*$`, 1–32 caracteres; único na lista. |
-| `flag` | Opcional; `^--?[A-Za-z][A-Za-z0-9-]*$`; única na lista. |
-| `kind` | `string` (padrão) ou `boolean`. |
-| `required` | Booleano, padrão `false`. |
-| `default` | Opcional; string se `kind=string`, booleano se `kind=boolean`. Proibido junto com `required=true`. |
-| `description` | Opcional; 1–160 caracteres; vira label/ajuda no formulário. |
+## Problemas e avisos
 
-Montagem do `argv` final (feita pelo core, nunca pela UI):
-
-- Argumento com `flag` e `kind=string`: se informado (ou com `default`), anexa `[flag, valor]`; se vazio e não obrigatório, omite.
-- Argumento com `flag` e `kind=boolean`: anexa `[flag]` somente quando verdadeiro.
-- Argumento sem `flag` (posicional): anexa apenas o valor, na ordem de declaração, quando informado (ou com `default`). Posicional booleano é inválido (erro `invalid_cli_arg`).
-- Valores são sempre tokens únicos; nada é interpretado por shell.
-- Requer `commands.<so>.run` para o SO atual (ausência em um SO gera warning `unsupported_os`; ausência de `run` em todos os SOs é erro `missing_command`).
-
-#### `mcp` — servidor MCP (stdio)
-
-```json
-"mcp": { "transport": "stdio" }
-```
-
-- `transport` deve ser `"stdio"` na v1.
-- O comando é `commands.<so>.mcp` (ou `run`, se `mcp` não existir), executado com `cwd` resolvido para a pasta da ferramenta. Sem nenhum comando MCP efetivo em `windows`/`linux`, o manifesto é inválido (`missing_command`).
-- A ativação para agentes é descrita em `docs/arquitetura.md` §8.
-
-#### `skill` — pasta com `SKILL.md`
-
-```json
-"skill": { "entry": "SKILL.md" }
-```
-
-- `entry` (obrigatório): caminho do arquivo de skill dentro da pasta da ferramenta.
-- A ativação cria um link/junction da pasta da ferramenta para o diretório de skills do agente; o nome do link é o `id`.
-- `entry` inexistente gera warning `missing_skill_entry` e desabilita a ativação de skill.
-- Espera-se frontmatter YAML com `name` (igual ao `id`) e `description`; a v1 não valida o frontmatter como erro de manifesto, apenas documenta e usa o modelo correto nos templates.
-
-## Regras cruzadas e warnings
-
-Erros (manifesto inválido; a ferramenta não entra no catálogo executável e aparece em "Problemas"):
+Erros (impedem o uso da ficha até correção; nunca derrubam o app):
 
 | Código | Quando |
 | --- | --- |
-| `missing_manifest` | Pasta em `tools/` sem `jys.json`. |
-| `read_error` / `manifest_too_large` | Falha ao ler ou arquivo acima de 256 KiB. |
+| `read_error` / `manifest_too_large` | Falha ao ler `jys.json` ou arquivo acima de 256 KiB. |
 | `invalid_json` | JSON sintaticamente inválido. |
-| `schema_error` | Campo ausente, tipo errado, valor fora do enum/padrão/limite ou campo desconhecido (com caminho JSON). |
-| `unsupported_schema_version` | `schemaVersion` diferente de 1. |
-| `id_mismatch` | `id` difere do nome da pasta. |
-| `duplicate_id` | Mais de uma pasta com o mesmo `id` (todas são invalidadas). |
-| `invalid_path` | Caminho relativo inválido ou que escapa da pasta. |
-| `invalid_cli_arg` | Nome/flag duplicado, `required` + `default`, `default` incompatível com `kind`, posicional booleano. |
-| `missing_command` | Interface `cli` sem nenhum `commands.<so>.run` em `windows`/`linux` (mesmo que haja `mcp`), ou interface `mcp` sem nenhum comando MCP efetivo (`mcp` ou `run`) em `windows`/`linux`. |
+| `schema_error` | Falta `id`, `name` ou `type`, ou tipo/valor inválido em algum campo conhecido. |
+| `duplicate_id` | Mais de uma ferramenta no catálogo com o mesmo `id`. |
 
-Warnings (ferramenta válida, com aviso visível):
+Avisos (ferramenta continua no catálogo, com alerta visível):
 
 | Código | Quando |
 | --- | --- |
-| `missing_docs` | Sem `README.md` e sem `SKILL.md`. |
-| `missing_app_entry` | `interfaces.app.entry` não existe. |
-| `missing_skill_entry` | `interfaces.skill.entry` não existe. |
-| `unsupported_os` | Falta comando para o SO atual na interface executável/MCP. |
-| `invalid_skill_frontmatter` | `SKILL.md` sem frontmatter `name`/`description` reconhecível (informativo). |
-
-## Versionamento do esquema
-
-- `schemaVersion` é um inteiro monotônico. A v1 só aceita `1`.
-- Mudanças compatíveis (ex.: novo valor opcional em enum, novo campo opcional) ainda exigem atualizar `jys.schema.json`, este documento, o validador, os testes e os templates na mesma entrega.
-- Mudanças incompatíveis (remover/renomear campo, mudar significado) exigem `schemaVersion: 2` e um plano de migração/aviso para manifestos v1. O app nunca deve tratar um manifesto de versão futura como v1 silenciosamente: reporta `unsupported_schema_version`.
+| `missing_path` | A pasta cadastrada para a ferramenta não foi encontrada no disco. |
+| `legacy_schema_v1` | Ficha ainda usa `schemaVersion: 1` (lida automaticamente em modo de compatibilidade). |
+| `missing_manifest` | Ferramenta cadastrada como interna cujo `jys.json` foi removido da pasta. |
