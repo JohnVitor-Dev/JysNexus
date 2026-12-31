@@ -112,16 +112,16 @@ fn percent_decode(input: &str) -> Option<String> {
 /// Aceita `http://jys-app.localhost/<id>/<path>` (Windows), `jys-app://localhost/<id>/<path>`
 /// (Linux) e o fallback `jys-app://<id>/<path>`.
 pub fn extract_tool_and_path(
-    platform: Platform,
+    _platform: Platform,
     host: Option<&str>,
     raw_path: &str,
 ) -> Option<(String, String)> {
     let stripped = raw_path.strip_prefix('/').unwrap_or(raw_path);
-    let expected_host = match platform {
-        Platform::Windows => "jys-app.localhost",
-        Platform::Linux => "localhost",
-    };
-    let (id_raw, rest_raw) = if host == Some(expected_host) {
+    // No Windows o WebView2 usa `http://jys-app.localhost/...`, mas o wry reverte a URI para
+    // `jys-app://localhost/...` antes de chamar o handler; aceitamos os dois hosts nas duas
+    // plataformas (e o fallback `jys-app://<id>/<path>`).
+    let is_scheme_host = matches!(host, Some("localhost") | Some("jys-app.localhost"));
+    let (id_raw, rest_raw) = if is_scheme_host {
         let (id, rest) = stripped.split_once('/')?;
         (id, rest)
     } else if let Some(h) = host {

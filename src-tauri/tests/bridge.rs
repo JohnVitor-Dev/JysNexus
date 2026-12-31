@@ -188,6 +188,15 @@ fn extrai_id_e_caminho_nos_formatos_suportados() {
         extract_tool_and_path(Platform::Linux, Some("exemplo-app"), "/ui/index.html"),
         Some(("exemplo-app".into(), "ui/index.html".into()))
     );
+    // O wry no Windows reverte `http://jys-app.localhost/...` para `jys-app://localhost/...`.
+    assert_eq!(
+        extract_tool_and_path(
+            Platform::Windows,
+            Some("localhost"),
+            "/exemplo-app/ui/index.html"
+        ),
+        Some(("exemplo-app".into(), "ui/index.html".into()))
+    );
     assert_eq!(
         extract_tool_and_path(
             Platform::Windows,
@@ -227,6 +236,20 @@ fn serve_html_com_csp_sem_rede_e_cabecalhos_de_seguranca() {
     assert_eq!(
         String::from_utf8(parts.body).unwrap(),
         "<!doctype html><title>Oi</title><p>ok</p>"
+    );
+
+    // Requisição como o wry a entrega no Windows (URI revertida para jys-app://localhost/...).
+    let reverted = get(
+        dir.path(),
+        &perms,
+        Platform::Windows,
+        "localhost",
+        "/exemplo-app/ui/index.html",
+    );
+    assert_eq!(reverted.status, 200);
+    assert_eq!(
+        header(&reverted, "content-type"),
+        Some("text/html; charset=utf-8")
     );
 
     let head = serve_app_request(
