@@ -1,6 +1,13 @@
 {
   "schemaVersion": 1,
-  "collections": [],
+  "collections": [
+    {
+      "id": "key-opencode",
+      "name": "Key OpenCode",
+      "description": "Menu para desligar ou ligar o CLI do OpenCode",
+      "color": "#07df5a"
+    }
+  ],
   "tools": {
     "exemplo-app": {
       "status": "development",
