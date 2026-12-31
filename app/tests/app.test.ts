@@ -11,7 +11,7 @@ function createBindings(overrides: Partial<AppBindings['api']> = {}): AppBinding
 
 async function openTool(name: string, bindings: AppBindings = createBindings()): Promise<void> {
   render(App, { props: { bindings } });
-  await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
+  await screen.findByRole('heading', { name: 'Todas as ferramentas' });
   await userEvent.click(screen.getByRole('button', { name: `Abrir ${name}` }));
 }
 
@@ -19,33 +19,45 @@ describe('interface do JysNexus (v2 — Catálogo)', () => {
   beforeEach(() => resetMock());
   afterEach(() => cleanup());
 
-  it('exibe o catálogo e combina os filtros por tipo, usuário e busca', async () => {
+  it('exibe o catálogo e combina navegação por tipo na sidebar, filtros no popover e busca local', async () => {
     render(App);
-    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
+    await screen.findByRole('heading', { name: 'Todas as ferramentas' });
     expect(screen.getByRole('button', { name: 'Abrir Exemplo CLI' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Abrir Exemplo App' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Outro' })).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole('button', { name: 'CLI' }));
+    const typesNav = screen.getByRole('navigation', { name: 'Tipos' });
+    expect(within(typesNav).getByRole('button', { name: /^Outro/ })).toBeInTheDocument();
+
+    await userEvent.click(within(typesNav).getByRole('button', { name: /^CLI/ }));
+    expect(await screen.findByRole('heading', { name: 'CLI' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Abrir Exemplo CLI' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Abrir Exemplo App' })).not.toBeInTheDocument();
 
+    await userEvent.click(screen.getByRole('button', { name: /^Filtros/ }));
     await userEvent.click(screen.getByRole('button', { name: 'Agente' }));
     expect(screen.getByRole('button', { name: 'Abrir Exemplo CLI' })).toBeInTheDocument();
     expect(screen.getByText('1 de 4 ferramentas')).toBeInTheDocument();
 
-    const allFilters = screen.getAllByRole('button', { name: 'Todos' });
-    await userEvent.click(allFilters[0]);
-    await userEvent.click(allFilters[1]);
-    await userEvent.clear(screen.getByPlaceholderText('Buscar por nome, descrição ou categoria'));
-    await userEvent.type(screen.getByPlaceholderText('Buscar por nome, descrição ou categoria'), 'checklist');
+    await userEvent.click(screen.getByRole('button', { name: /Limpar filtros/ }));
+    const viewsNav = screen.getByRole('navigation', { name: 'Visões' });
+    await userEvent.click(within(viewsNav).getByRole('button', { name: /^Todas/ }));
+    await userEvent.type(screen.getByPlaceholderText('Filtrar nesta visão…'), 'checklist');
     expect(screen.getByRole('button', { name: 'Abrir Exemplo App' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Abrir Exemplo CLI' })).not.toBeInTheDocument();
   });
 
+  it('exibe estado vazio acolhedor sem filtros quando o catálogo não tem ferramentas', async () => {
+    const emptySnapshot = { tools: [], issues: [], scannedAt: new Date().toISOString(), toolsDir: 'tools' };
+    const bindings = createBindings({ listTools: vi.fn(async () => emptySnapshot) });
+    render(App, { props: { bindings } });
+    expect(await screen.findByText('Seu catálogo ainda está vazio')).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('Filtrar nesta visão…')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /Adicionar ferramenta/ }).length).toBeGreaterThanOrEqual(2);
+  });
+
   it('abre a palette com Ctrl+K, navega por setas e abre o resultado', async () => {
     render(App);
-    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
+    await screen.findByRole('heading', { name: 'Todas as ferramentas' });
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     const palette = await screen.findByRole('dialog', { name: 'Busca rápida' });
     expect(within(palette).getByRole('listbox')).toBeInTheDocument();
@@ -62,7 +74,7 @@ describe('interface do JysNexus (v2 — Catálogo)', () => {
 
   it('mostra ajuda por atalho e fecha com Escape', async () => {
     render(App);
-    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
+    await screen.findByRole('heading', { name: 'Todas as ferramentas' });
     fireEvent.keyDown(window, { key: '?' });
     expect(await screen.findByRole('dialog', { name: 'Atalhos de teclado' })).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
@@ -75,7 +87,7 @@ describe('interface do JysNexus (v2 — Catálogo)', () => {
     const rescanTools = vi.fn(mockApi.rescanTools);
     const bindings = createBindings({ rescanTools });
     render(App, { props: { bindings } });
-    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
+    await screen.findByRole('heading', { name: 'Todas as ferramentas' });
     await userEvent.click(screen.getByRole('button', { name: /Problemas/ }));
     expect(screen.getByRole('heading', { name: 'Problemas' })).toBeInTheDocument();
     expect(screen.getByText('missing_docs')).toBeInTheDocument();
@@ -89,9 +101,9 @@ describe('interface do JysNexus (v2 — Catálogo)', () => {
     const pickFolder = vi.fn(async () => 'C:/projetos/meu-utilitario');
     const bindings = createBindings({ inspectFolder, addTool, pickFolder });
     render(App, { props: { bindings } });
-    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
+    await screen.findByRole('heading', { name: 'Todas as ferramentas' });
 
-    await userEvent.click(screen.getAllByRole('button', { name: /Adicionar ferramenta/ })[0]);
+    await userEvent.click(screen.getByRole('button', { name: /Adicionar ferramenta/ }));
     const dialog = await screen.findByRole('dialog', { name: 'Adicionar ferramenta' });
     await userEvent.click(within(dialog).getByRole('button', { name: /Escolher pasta/ }));
 
@@ -110,16 +122,17 @@ describe('interface do JysNexus (v2 — Catálogo)', () => {
     // Sem ações declaradas: não deve exibir botões de Rodar/Abrir/Instalar nem aba Logs
     expect(screen.getByText('Sem ações declaradas')).toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: 'Logs' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Editar ficha/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Mais opções' }));
+    expect(screen.getByRole('menuitem', { name: /Editar ficha/ })).toBeInTheDocument();
   });
 
   it('adiciona ferramenta de pasta com jys.json e mostra erro inline se id for duplicado', async () => {
     const addTool = vi.fn(mockApi.addTool);
     const bindings = createBindings({ addTool });
     render(App, { props: { bindings } });
-    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
+    await screen.findByRole('heading', { name: 'Todas as ferramentas' });
 
-    await userEvent.click(screen.getAllByRole('button', { name: /Adicionar ferramenta/ })[0]);
+    await userEvent.click(screen.getByRole('button', { name: /Adicionar ferramenta/ }));
     const dialog = await screen.findByRole('dialog', { name: 'Adicionar ferramenta' });
     await userEvent.type(within(dialog).getByLabelText('Caminho da pasta'), 'C:/projetos/com-manifest');
     await userEvent.click(within(dialog).getByRole('button', { name: /Ler pasta/ }));
@@ -144,7 +157,7 @@ describe('interface do JysNexus (v2 — Catálogo)', () => {
     const bindings = createBindings({ runToolAction });
     await openTool('Exemplo CLI', bindings);
 
-    const runButton = screen.getByRole('button', { name: /Rodar saudação/ });
+    const runButton = screen.getAllByRole('button', { name: /Rodar saudação/ })[0];
     await userEvent.click(runButton);
 
     const confirm = await screen.findByRole('dialog', { name: /Confirmar execução/ });
@@ -174,7 +187,7 @@ describe('interface do JysNexus (v2 — Catálogo)', () => {
 
     expect(screen.queryByRole('tab', { name: 'Tela' })).not.toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: 'Logs' })).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: /Abrir checklist/ }));
+    await userEvent.click(screen.getAllByRole('button', { name: /Abrir checklist/ })[0]);
     await waitFor(() => expect(openToolAction).toHaveBeenCalledWith('exemplo-app'));
 
     await userEvent.click(screen.getByRole('tab', { name: 'Documentação' }));
@@ -238,35 +251,37 @@ describe('interface do JysNexus (v2 — Catálogo)', () => {
     await waitFor(() => expect(copySkill).toHaveBeenCalledWith('exemplo-skill', '.github/skills'));
   });
 
-  it('remove ferramenta do catálogo com confirmação clara de que a pasta não será apagada', async () => {
+  it('remove ferramenta do catálogo pelo menu de opções com confirmação clara de que a pasta não será apagada', async () => {
     const removeTool = vi.fn(mockApi.removeTool);
     const bindings = createBindings({ removeTool });
     await openTool('Exemplo App', bindings);
 
-    await userEvent.click(screen.getByRole('button', { name: /Remover do catálogo/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Mais opções' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: /Remover do catálogo/ }));
     const dialog = await screen.findByRole('dialog', { name: 'Remover do catálogo' });
     expect(within(dialog).getByText(/não será apagada/i)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Confirmar remoção' }));
 
     await waitFor(() => expect(removeTool).toHaveBeenCalledWith('exemplo-app'));
-    expect(await screen.findByRole('heading', { name: 'Catálogo de ferramentas' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Todas as ferramentas' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Abrir Exemplo App' })).not.toBeInTheDocument();
   });
 
-  it('oculta ferramentas arquivadas por padrão e permite mostrá-las', async () => {
+  it('oculta ferramentas arquivadas por padrão e permite mostrá-las pelo painel de filtros', async () => {
     await mockApi.updateToolMeta('exemplo-cli', { status: 'archived' });
     render(App);
-    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
+    await screen.findByRole('heading', { name: 'Todas as ferramentas' });
     expect(screen.queryByRole('button', { name: 'Abrir Exemplo CLI' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Abrir Exemplo App' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /^Filtros/ }));
     await userEvent.click(screen.getByLabelText('Mostrar arquivadas'));
     expect(screen.getByRole('button', { name: 'Abrir Exemplo CLI' })).toBeInTheDocument();
   });
 
   it('edita status, coleções, tags e página da ferramenta incluindo pendências', async () => {
     render(App);
-    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
-    await userEvent.click(screen.getByRole('button', { name: /Coleções/ }));
+    await screen.findByRole('heading', { name: 'Todas as ferramentas' });
+    await userEvent.click(screen.getByRole('button', { name: 'Gerenciar coleções' }));
     const collectionsDialog = await screen.findByRole('dialog', { name: 'Coleções' });
     await userEvent.type(within(collectionsDialog).getByLabelText('Id da coleção'), 'estudos');
     await userEvent.type(within(collectionsDialog).getByLabelText('Nome da coleção'), 'Estudos');
@@ -301,7 +316,7 @@ describe('interface do JysNexus (v2 — Catálogo)', () => {
 
   it('define relações usa e usada por entre ferramentas', async () => {
     render(App);
-    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
+    await screen.findByRole('heading', { name: 'Todas as ferramentas' });
     await userEvent.click(screen.getByRole('button', { name: 'Abrir Exemplo CLI' }));
     await userEvent.click(await screen.findByRole('tab', { name: 'Organização' }));
     await userEvent.selectOptions(screen.getByLabelText('Adicionar ferramenta usada'), 'exemplo-mcp');
@@ -314,17 +329,25 @@ describe('interface do JysNexus (v2 — Catálogo)', () => {
     expect(await screen.findByText('Exemplo CLI')).toBeInTheDocument();
   });
 
-  it('mostra favoritos e recentes no topo do catálogo', async () => {
+  it('mostra faixa Retomar com favoritos e recentes em Todas e oculta durante busca ou filtro', async () => {
     render(App);
-    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
+    await screen.findByRole('heading', { name: 'Todas as ferramentas' });
     await userEvent.click(screen.getByRole('button', { name: 'Adicionar aos favoritos Exemplo CLI' }));
-    expect(await screen.findByRole('heading', { name: 'Favoritos' })).toBeInTheDocument();
+    expect(await screen.findByText('Retomar')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Abrir Exemplo CLI (favorito)' })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Abrir Exemplo CLI' }));
+
+    // Durante busca local, a faixa Retomar deve desaparecer
+    const filterInput = screen.getByPlaceholderText('Filtrar nesta visão…');
+    await userEvent.type(filterInput, 'cli');
+    expect(screen.queryByText('Retomar')).not.toBeInTheDocument();
+    await userEvent.clear(filterInput);
+    expect(await screen.findByText('Retomar')).toBeInTheDocument();
+
+    // Abrir outra ferramenta para registrar em recentes
+    await userEvent.click(screen.getByRole('button', { name: 'Abrir Exemplo App' }));
     await screen.findByRole('tab', { name: 'Documentação' });
     await userEvent.click(screen.getByRole('button', { name: 'Voltar ao catálogo' }));
-    expect(await screen.findByRole('heading', { name: 'Recentes' })).toBeInTheDocument();
-    expect(await screen.findByRole('button', { name: 'Abrir Exemplo CLI (recente)' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Abrir Exemplo App (recente)' })).toBeInTheDocument();
   });
 
   it('lista órfãos e religa os dados a uma ferramenta existente', async () => {
@@ -343,7 +366,7 @@ describe('interface do JysNexus (v2 — Catálogo)', () => {
       relinkOrphan,
     });
     render(App, { props: { bindings } });
-    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
+    await screen.findByRole('heading', { name: 'Todas as ferramentas' });
     await userEvent.click(await screen.findByRole('button', { name: /Órfãos/ }));
     expect(screen.getByRole('heading', { name: 'Órfãos' })).toBeInTheDocument();
     expect(screen.getByText('Documento antigo')).toBeInTheDocument();
@@ -362,7 +385,7 @@ describe('interface do JysNexus (v2 — Catálogo)', () => {
       pending: [],
     });
     render(App);
-    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
+    await screen.findByRole('heading', { name: 'Todas as ferramentas' });
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     const palette = await screen.findByRole('dialog', { name: 'Busca rápida' });
     const input = within(palette).getByRole('textbox');
@@ -389,7 +412,7 @@ describe('interface do JysNexus (v2 — Catálogo)', () => {
     const setPreference = vi.fn(mockApi.setPreference);
     const bindings = createBindings({ openToolFolder, openToolEditor, openToolTerminal, setPreference });
     render(App, { props: { bindings } });
-    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
+    await screen.findByRole('heading', { name: 'Todas as ferramentas' });
     await userEvent.click(screen.getByRole('button', { name: 'Abrir Exemplo CLI' }));
     await userEvent.click(await screen.findByRole('button', { name: /Abrir pasta/ }));
     await userEvent.click(screen.getByRole('button', { name: /Abrir no editor/ }));

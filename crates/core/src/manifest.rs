@@ -99,6 +99,13 @@ pub fn parse_card(
             if card.schema_version.is_none() {
                 card.schema_version = Some(2);
             }
+            if card.category.as_deref().is_some_and(|c| !c.trim().is_empty()) {
+                let merged = crate::model::merge_legacy_category_into_tags(
+                    card.tags.as_deref(),
+                    card.category.as_deref(),
+                );
+                card.tags = Some(merged);
+            }
             Ok(ParsedCard {
                 card,
                 warnings: Vec::new(),
@@ -825,6 +832,12 @@ fn convert_legacy_v1(
         .filter(|v| !v.is_empty())
         .map(|reqs| format!("Requisitos: {}", reqs.join(", ")));
 
+    let legacy_category = root
+        .get("category")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let merged_tags = crate::model::merge_legacy_category_into_tags(None, legacy_category.as_deref());
+
     let card = ToolCard {
         schema_version: Some(2),
         id: id.clone(),
@@ -839,11 +852,8 @@ fn convert_legacy_v1(
             .and_then(Value::as_str)
             .map(str::to_string),
         status: Some(ToolStatus::Development),
-        category: root
-            .get("category")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        tags: None,
+        category: legacy_category,
+        tags: (!merged_tags.is_empty()).then_some(merged_tags),
         users,
         link: None,
         notes,
@@ -1007,5 +1017,59 @@ mod tests {
         let raw = "\u{feff}{\"id\":\"com-bom\",\"name\":\"Com BOM\",\"type\":\"app\"}";
         let parsed = parse_card(raw.as_bytes(), None).unwrap();
         assert_eq!(parsed.card.id, "com-bom");
+    }
+
+    #[test]
+    fn mescla_category_legado_em_tags_sem_duplicar_case_insensitive() {
+        let raw = br#"{
+            "schemaVersion": 2,
+            "id": "legado-cat",
+            "name": "Legado Cat",
+            "type": "cli",
+            "category": "Dev Tools",
+            "tags": ["python", "cli"]
+        }"#;
+        let parsed = parse_card(raw, None).unwrap();
+        assert_eq!(
+            parsed.card.tags,
+            Some(vec!["python".into(), "cli".into(), "Dev Tools".into()])
+        );
+        assert_eq!(parsed.card.category.as_deref(), Some("Dev Tools"));
+
+        let tool = crate::model::Tool::from_card(
+            parsed.card,
+            std::path::PathBuf::from("."),
+            crate::model::ToolSource::Workspace,
+            true,
+            Vec::new(),
+        );
+        assert_eq!(tool.tags, vec!["python", "cli", "Dev Tools"]);
+
+        // Duplicata case-insensitive não é adicionada.
+        let dup_raw = br#"{
+            "schemaVersion": 2,
+            "id": "dup-cat",
+            "name": "Dup Cat",
+            "type": "cli",
+            "category": "Python",
+            "tags": ["python", "cli"]
+        }"#;
+        let dup_parsed = parse_card(dup_raw, None).unwrap();
+        assert_eq!(
+            dup_parsed.card.tags,
+            Some(vec!["python".into(), "cli".into()])
+        );
+
+        // Category apenas com espaços é ignorado.
+        let ws_raw = br#"{
+            "schemaVersion": 2,
+            "id": "ws-cat",
+            "name": "WS Cat",
+            "type": "cli",
+            "category": "   ",
+            "tags": ["cli"]
+        }"#;
+        let ws_parsed = parse_card(ws_raw, None).unwrap();
+        assert_eq!(ws_parsed.card.tags, Some(vec!["cli".into()]));
     }
 }

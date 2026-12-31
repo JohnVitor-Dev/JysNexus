@@ -6,8 +6,7 @@
   "description": "Skill de demonstração que orienta agentes a inspecionar e resumir uma pasta de projeto.",
   "version": "0.1.0",
   "status": "ready",
-  "category": "exemplos",
-  "tags": ["skill", "documentacao"],
+  "tags": ["skill", "documentacao", "exemplos"],
   "users": ["agent"],
   "actions": {
     "skill": {

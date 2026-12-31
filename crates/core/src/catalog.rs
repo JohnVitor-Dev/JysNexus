@@ -63,17 +63,30 @@ pub fn load_catalog(data_dir: &Path) -> Result<CatalogFile> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut catalog: CatalogFile = serde_json::from_str(text)?;
     catalog.schema_version = CATALOG_SCHEMA_VERSION;
+    for entry in &mut catalog.entries {
+        if let Some(card) = entry.card.as_mut() {
+            card.normalize_legacy_category();
+        }
+    }
     Ok(catalog)
 }
 
 /// Persiste `<data_dir>/catalog.json` atomicamente (arquivo temporário no mesmo diretório + rename).
+/// Fichas externas com `category` legado são normalizadas (valor mesclado em `tags`, `category: None`).
 pub fn save_catalog(data_dir: &Path, catalog: &CatalogFile) -> Result<()> {
     std::fs::create_dir_all(data_dir)?;
     let path = catalog_path(data_dir);
     let tmp_name = format!(".{CATALOG_FILE_NAME}.{}.tmp", uuid::Uuid::new_v4());
     let tmp_path = data_dir.join(tmp_name);
 
-    let mut payload = serde_json::to_vec_pretty(catalog)?;
+    let mut normalized = catalog.clone();
+    for entry in &mut normalized.entries {
+        if let Some(card) = entry.card.as_mut() {
+            card.normalize_legacy_category();
+        }
+    }
+
+    let mut payload = serde_json::to_vec_pretty(&normalized)?;
     payload.push(b'\n');
 
     {
@@ -96,7 +109,7 @@ pub fn find_entry<'a>(catalog: &'a CatalogFile, id: &str) -> Option<&'a CatalogE
 
 /// Adiciona uma nova entrada ao catálogo, validando `id` e unicidade.
 /// Nunca escreve arquivos dentro da pasta da ferramenta.
-pub fn add_entry(data_dir: &Path, entry: CatalogEntry) -> Result<CatalogFile> {
+pub fn add_entry(data_dir: &Path, mut entry: CatalogEntry) -> Result<CatalogFile> {
     if !is_valid_tool_id(&entry.id) {
         return Err(CoreError::InvalidManifest(format!(
             "id inválido: {:?}",
@@ -108,7 +121,7 @@ pub fn add_entry(data_dir: &Path, entry: CatalogEntry) -> Result<CatalogFile> {
             "entrada externa exige uma ficha (card)".into(),
         ));
     }
-    if let Some(card) = &entry.card {
+    if let Some(card) = &mut entry.card {
         if card.id != entry.id {
             return Err(CoreError::InvalidManifest(format!(
                 "id da ficha ({:?}) difere do id da entrada ({:?})",
@@ -128,6 +141,7 @@ pub fn add_entry(data_dir: &Path, entry: CatalogEntry) -> Result<CatalogFile> {
                     .join("; "),
             ));
         }
+        card.normalize_legacy_category();
     }
 
     let mut catalog = load_catalog(data_dir)?;
@@ -142,7 +156,7 @@ pub fn add_entry(data_dir: &Path, entry: CatalogEntry) -> Result<CatalogFile> {
 
 /// Atualiza a ficha externa (`card`) de uma entrada existente no catálogo.
 /// Se a entrada era `Internal`, mantém a pasta intacta e passa a usar a ficha salva fora dela.
-pub fn update_entry_card(data_dir: &Path, id: &str, card: ToolCard) -> Result<CatalogEntry> {
+pub fn update_entry_card(data_dir: &Path, id: &str, mut card: ToolCard) -> Result<CatalogEntry> {
     if card.id != id {
         return Err(CoreError::InvalidManifest(format!(
             "não é permitido alterar o id da ferramenta ({id:?} != {:?})",
@@ -162,6 +176,7 @@ pub fn update_entry_card(data_dir: &Path, id: &str, card: ToolCard) -> Result<Ca
                 .join("; "),
         ));
     }
+    card.normalize_legacy_category();
 
     let mut catalog = load_catalog(data_dir)?;
     let entry = catalog
@@ -254,5 +269,56 @@ mod tests {
         assert!(remove_entry(data_dir.path(), "minha-tool").unwrap());
         assert!(!remove_entry(data_dir.path(), "minha-tool").unwrap());
         assert!(tool_dir.path().join("README.md").exists());
+    }
+
+    #[test]
+    fn migra_category_legado_ao_carregar_e_salvar_catalog_json() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let raw = r#"{
+            "schemaVersion": 1,
+            "entries": [
+                {
+                    "id": "ext-legado",
+                    "path": "C:/tools/ext-legado",
+                    "source": "external",
+                    "card": {
+                        "schemaVersion": 2,
+                        "id": "ext-legado",
+                        "name": "Ext Legado",
+                        "type": "cli",
+                        "category": "Produtividade",
+                        "tags": ["cli", "produtividade"]
+                    }
+                },
+                {
+                    "id": "ext-novo-cat",
+                    "path": "C:/tools/ext-novo-cat",
+                    "source": "external",
+                    "card": {
+                        "schemaVersion": 2,
+                        "id": "ext-novo-cat",
+                        "name": "Ext Novo Cat",
+                        "type": "app",
+                        "category": "Utilidades",
+                        "tags": ["desktop"]
+                    }
+                }
+            ]
+        }"#;
+        std::fs::write(catalog_path(data_dir.path()), raw).unwrap();
+
+        let loaded = load_catalog(data_dir.path()).unwrap();
+        let e1 = find_entry(&loaded, "ext-legado").unwrap().card.as_ref().unwrap();
+        assert_eq!(e1.category, None);
+        assert_eq!(e1.tags, Some(vec!["cli".into(), "produtividade".into()]));
+
+        let e2 = find_entry(&loaded, "ext-novo-cat").unwrap().card.as_ref().unwrap();
+        assert_eq!(e2.category, None);
+        assert_eq!(e2.tags, Some(vec!["desktop".into(), "Utilidades".into()]));
+
+        save_catalog(data_dir.path(), &loaded).unwrap();
+        let saved_text = std::fs::read_to_string(catalog_path(data_dir.path())).unwrap();
+        assert!(!saved_text.contains("\"category\""));
+        assert!(saved_text.contains("\"Utilidades\""));
     }
 }

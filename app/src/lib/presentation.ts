@@ -18,6 +18,13 @@ export const toolStatusLabels: Record<ToolStatus, string> = {
 export const toolTypeValues: ToolType[] = ['app', 'cli', 'mcp', 'skill', 'other'];
 export const toolStatusValues: ToolStatus[] = ['idea', 'development', 'ready', 'archived'];
 
+export type CatalogView =
+  | { kind: 'all' }
+  | { kind: 'favorites' }
+  | { kind: 'recents' }
+  | { kind: 'type'; value: ToolType }
+  | { kind: 'collection'; id: string };
+
 export function issueLocation(issue: ToolIssue): string {
   return [issue.path, issue.jsonPath].filter(Boolean).join(' · ') || 'Localização não informada';
 }

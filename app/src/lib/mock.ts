@@ -31,15 +31,34 @@ function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
+function mergeLegacyCategory(tags?: string[] | null, category?: string | null): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  const push = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const key = trimmed.toLocaleLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(trimmed);
+    }
+  };
+  for (const tag of tags ?? []) push(tag);
+  if (category) push(category);
+  return result;
+}
+
 function buildTool(
   card: ToolCard,
   dir: string,
   source: ToolSource = 'workspace',
   pathExists = true,
 ): Tool {
+  const mergedTags = mergeLegacyCategory(card.tags, card.category);
   const normalizedCard: ToolCard = clone({
     schemaVersion: 2,
     ...card,
+    tags: mergedTags.length ? mergedTags : null,
   });
   return {
     id: card.id,
@@ -49,7 +68,7 @@ function buildTool(
     version: card.version ?? '',
     status: card.status ?? 'development',
     category: card.category ?? '',
-    tags: card.tags ? [...card.tags] : [],
+    tags: mergedTags,
     users: card.users ? [...card.users] : [],
     link: card.link ?? null,
     notes: card.notes ?? '',
@@ -71,8 +90,7 @@ const examples: Tool[] = [
       description: 'Saudação por linha de comando em Python.',
       version: '0.1.0',
       status: 'ready',
-      category: 'exemplos',
-      tags: ['python', 'cli'],
+      tags: ['python', 'cli', 'exemplos'],
       users: ['human', 'agent'],
       notes: 'Requer Python 3.11+. Aceita `--nome`, `--maiusculas` e `--vezes`.',
       actions: {
@@ -94,8 +112,7 @@ const examples: Tool[] = [
       description: 'Checklist interativo em HTML aberto no navegador padrão.',
       version: '0.1.0',
       status: 'ready',
-      category: 'exemplos',
-      tags: ['html', 'checklist'],
+      tags: ['html', 'checklist', 'exemplos'],
       users: ['human'],
       actions: {
         open: {
@@ -115,8 +132,7 @@ const examples: Tool[] = [
       description: 'Servidor MCP stdio mínimo em Python puro.',
       version: '0.1.0',
       status: 'ready',
-      category: 'exemplos',
-      tags: ['python', 'mcp'],
+      tags: ['python', 'mcp', 'exemplos'],
       users: ['agent'],
       actions: {
         mcp: {
@@ -140,8 +156,7 @@ const examples: Tool[] = [
       description: 'Orientações para inspecionar e resumir uma pasta de projeto.',
       version: '0.1.0',
       status: 'ready',
-      category: 'exemplos',
-      tags: ['skill', 'documentacao'],
+      tags: ['skill', 'documentacao', 'exemplos'],
       users: ['agent'],
       actions: {
         skill: {

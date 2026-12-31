@@ -125,8 +125,7 @@ Estados nunca dependem só de cor: avisos e erros usam ícone, rótulo ou texto 
   direito. A sidebar tem um leve gradiente roxo no topo.
 - **Sidebar recolhível:** largura 248px expandida, 64px recolhida; estado persistido na
   preferência `sidebar.collapsed`. Recolhida, mostra apenas ícones com `title`/`aria-label`.
-- **Topbar:** altura de 64px no token, mas `App.svelte` define 68px no layout atual (e 56px
-  em telas ≤ 620px); fundo translúcido com `backdrop-filter: blur(8px)`.
+- **Topbar:** altura de 64px (`--topbar-height`, e 56px em telas ≤ 620px); fundo translúcido com `backdrop-filter: blur(8px)`.
 - **Breakpoints observados:** `≤ 960px` — sidebar vira trilho de ícones automaticamente;
   `≤ 620px` — topbar compacta e esconde rótulos; `≤ 560px` — diálogos viram folha inferior.
 - **Foco visível:** `outline: 2px solid var(--color-accent-ring)` com `outline-offset: 2px`
@@ -136,15 +135,26 @@ Estados nunca dependem só de cor: avisos e erros usam ícone, rótulo ou texto 
 
 ## Componentes e padrões
 
-- **Botões:** `.button` com variações `primary` (roxo `--color-accent`, texto branco) e
-  `secondary` (superfície `--color-surface`); altura mínima 35–38px, raio 7–9px, texto
-  11–12px com peso 600. Botões de ícone usam alvo de 32–36px e raio 7–9px.
-- **Navegação lateral (`App.svelte`):** itens "Catálogo", "Problemas" (contador de avisos),
-  "Órfãos" (quando houver), "Adicionar ferramenta", "Preferências", "Atalhos de teclado" e
-  "Recolher menu". Item ativo usa `--color-accent-soft`, borda roxa suave e filete interno
-  roxo à esquerda (`inset 2px 0`).
-- **Topbar:** contexto da página atual (ícone + nome), gatilho de busca com dica `Ctrl K`,
-  botão `?` de atalhos e ação primária "Adicionar ferramenta".
+- **Botões:** `.button` com variações `primary` (roxo `--color-accent-strong` `#7c3aed`, texto branco — 5,70:1) e
+  `secondary` (superfície `--color-surface` / `--color-surface-2`); altura mínima 35–38px, raio `--radius-sm`/`--radius-md`, texto
+  12px com peso 600. Botões de ícone usam alvo de 32–36px.
+- **Navegação lateral (`App.svelte`):** sidebar recolhível (`248px` / `64px`) organizada em blocos:
+  **Visões** (`Todas`, `Favoritas`, `Recentes` com contadores), **Tipos** (`App`, `CLI`, `MCP`, `Skill`, `Outro` com contadores),
+  **Coleções** (lista clicável + ação `+` para `CollectionsDialog`) e **Manutenção** no rodapé (`Problemas` com badge, `Órfãos`
+  junto de `Problemas` apenas quando houver, `Preferências` abrindo o diálogo modal existente, `Atalhos de teclado` e `Recolher menu`).
+  Item ativo usa `--color-accent-soft`, borda roxa suave e filete interno roxo à esquerda (`inset 2px 0`).
+- **Topbar:** breadcrumb clicável (`Catálogo` ou `Catálogo / Nome da ferramenta`), gatilho de busca global (`Ctrl K`)
+  e ação primária única `+ Adicionar ferramenta`.
+- **Tela inicial (`Catalog.svelte`):** cabeçalho compacto da visão ativa, faixa compacta **Retomar** (somente na visão `Todas`
+  quando sem busca nem filtros, combinando favoritas e recentes sem duplicatas), barra de filtro local (`Filtrar nesta visão…`)
+  com painel expansível de filtros (`Usuário`, `Status`, `Tag` e `Mostrar arquivadas`), cards enxutos com bordas reduzidas e
+  estados vazios distintos (catálogo vazio com CTA `Adicionar ferramenta` sem filtros visíveis; busca sem resultado com `Limpar filtros`).
+- **Página da ferramenta (`ToolDetail.svelte`):** ação primária única no cabeçalho (prioridade `Rodar` > `Abrir` > `Instalar`),
+  demais ações como secundárias, atalhos de ambiente (`Pasta`, `Editor`, `Terminal`), menu `⋯` agrupando `Editar ficha` e
+  `Remover do catálogo` (destaque vermelho apenas na confirmação modal), e leitura Markdown limitada a `68ch` nos parágrafos.
+- **Adicionar / Editar ferramenta (`AddToolDialog.svelte`):** formulário em 2 camadas (Pasta com inspeção automática ao escolher/colar/Enter +
+  Identidade mínima visível; `Detalhes opcionais` e `Ações opcionais` em acordeões com rótulos em pt-BR e validação inline de JSON MCP).
+  O campo legado `category` é incorporado automaticamente a `tags` na leitura/migração sem perda de dados.
 - **Busca rápida (`CommandPalette.svelte`):** diálogo modal aberto por `Ctrl+K`/`Cmd+K`;
   navegação por `↑`/`↓`, `Enter` abre, `Esc` fecha; busca ferramentas e ações; origem do
   resultado é exibida; o item ativo recebe `aria-selected` e destaque visual (borda e
@@ -194,8 +204,8 @@ Razões verificadas com o script de contraste para os pares mais usados:
 | `--color-text` `#e8e9f0` sobre `--color-bg` `#0f1117` | 15.59:1 | Passa (texto normal) |
 | `--color-text-muted` `#9aa0b4` sobre `--color-surface` `#171a22` | 6.68:1 | Passa (texto normal) |
 | `--color-accent-hover` `#a78bfa` sobre `--color-bg` `#0f1117` | 6.93:1 | Passa (texto normal) |
-| `--color-text-faint` `#6f758a` sobre `--color-surface` `#171a22` | 3.80:1 | **Abaixo de 4,5:1** para texto normal — usar só em texto auxiliar/metadado ou revisar |
-| Branco `#ffffff` sobre `--color-accent` `#8b5cf6` (botão primário) | 4.23:1 | **Abaixo de 4,5:1** para texto normal — revisar em nova tarefa de UI |
+| `--color-text-faint` `#6f758a` sobre `--color-surface` `#171a22` | 3.80:1 | **Abaixo de 4,5:1** — restrito a detalhes puramente decorativos; rótulos e metadados legíveis usam `--color-text-muted` |
+| Branco `#ffffff` sobre `--color-accent-strong` `#7c3aed` (botão primário) | 5.70:1 | Passa (texto normal) |
 
 Demais garantias: foco visível global, `aria-label` em botões de ícone, `aria-current` na
 navegação, regiões `aria-live` para toasts, foco preso e restaurável em diálogos, respeito a
@@ -219,9 +229,5 @@ navegação, regiões `aria-live` para toasts, foco preso e restaurável em diá
 
 ## Lacunas conhecidas
 
-- Não há tokens de escala de espaçamento nem de tamanhos tipográficos; os valores estão
-  dispersos pelos componentes (várias medidas próximas, como 11/12px e raios 7/8/9px).
-- `--topbar-height` vale 64px, mas o layout atual usa 68px e 56px em breakpoint.
-- Os pares de contraste de `--color-text-faint` e do texto branco sobre `--color-accent`
-  ficam abaixo de 4,5:1 para texto normal.
+- Não há tokens dedicados de escala de espaçamento nem de tamanhos tipográficos em `tokens.css` (embora os componentes principais já sigam escala enxuta).
 - Não há verificação nativa de layout no Linux neste host Windows.

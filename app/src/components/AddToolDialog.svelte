@@ -45,16 +45,19 @@
   let useInternalManifest = $state(false);
 
   let id = $state('');
+  let idTouched = $state(false);
   let name = $state('');
   let type = $state<ToolType>('other');
   let description = $state('');
   let version = $state('');
   let status = $state<ToolStatus>('development');
-  let category = $state('');
   let tagsText = $state('');
   let users = $state<UserType[]>(['human']);
   let link = $state('');
   let notes = $state('');
+
+  let detailsOpen = $state(false);
+  let actionsOpen = $state(false);
 
   // Ações opcionais
   let openLabel = $state('');
@@ -76,7 +79,19 @@
 
   let busy = $state(false);
   let error = $state('');
+  let mcpConfigError = $state('');
   let dialog = $state<HTMLElement | null>(null);
+
+  function slugify(value: string): string {
+    return value
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 64)
+      .replace(/-+$/, '');
+  }
 
   let idValid = $derived(
     id.trim().length >= 2 &&
@@ -94,6 +109,7 @@
   onMount(() => {
     if (editingTool) {
       folderPath = editingTool.dir;
+      idTouched = true;
       applyCardToForm(editingTool.card);
     }
     dialog?.focus();
@@ -106,8 +122,15 @@
     description = card.description ?? '';
     version = card.version ?? '';
     status = card.status ?? 'development';
-    category = card.category ?? '';
-    tagsText = (card.tags ?? []).join(', ');
+
+    const mergedTags = [...(card.tags ?? [])];
+    const legacyCategory = card.category?.trim();
+    if (legacyCategory) {
+      const exists = mergedTags.some((tag) => tag.toLowerCase() === legacyCategory.toLowerCase());
+      if (!exists) mergedTags.push(legacyCategory);
+    }
+    tagsText = mergedTags.join(', ');
+
     users = card.users && card.users.length ? [...card.users] : [];
     link = card.link ?? '';
     notes = card.notes ?? '';
@@ -130,9 +153,63 @@
     mcpServerName = actions.mcp?.serverName ?? '';
     mcpInstructions = actions.mcp?.instructions ?? '';
     mcpConfigText = actions.mcp?.config ? JSON.stringify(actions.mcp.config, null, 2) : '';
+    mcpConfigError = '';
 
     skillEntry = actions.skill?.entry ?? '';
     skillInstructions = actions.skill?.instructions ?? '';
+
+    if (isEditing) {
+      const hasUsersNonDefault = users.length > 0 && !(users.length === 1 && users[0] === 'human');
+      detailsOpen = Boolean(
+        version.trim() ||
+          tagsText.trim() ||
+          link.trim() ||
+          notes.trim() ||
+          status !== 'development' ||
+          hasUsersNonDefault,
+      );
+      actionsOpen = Boolean(
+        openPath.trim() ||
+          openCommand.trim() ||
+          runCommand.trim() ||
+          installInstructions.trim() ||
+          installCommand.trim() ||
+          mcpConfigText.trim() ||
+          mcpInstructions.trim() ||
+          skillEntry.trim() ||
+          skillInstructions.trim(),
+      );
+    }
+  }
+
+  function handleNameInput(event: Event): void {
+    const value = (event.currentTarget as HTMLInputElement).value;
+    name = value;
+    if (!isEditing && !idTouched) {
+      id = slugify(value);
+    }
+  }
+
+  function handleIdInput(event: Event): void {
+    idTouched = true;
+    id = (event.currentTarget as HTMLInputElement).value;
+  }
+
+  function handleFolderKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      if (folderPath.trim() && !inspecting && !busy) {
+        void inspect(folderPath);
+      }
+    }
+  }
+
+  function handleFolderPaste(): void {
+    queueMicrotask(() => {
+      if (folderPath.trim() && !inspecting && !busy) {
+        void inspect(folderPath);
+      }
+    });
   }
 
   async function pickFolder(): Promise<void> {
@@ -162,6 +239,7 @@
       const result = await bindings.api.inspectFolder(clean);
       inspection = result;
       useInternalManifest = Boolean(result.hasManifest && !result.manifestError);
+      idTouched = Boolean(result.suggestedCard.id);
       applyCardToForm(result.suggestedCard);
     } catch (cause) {
       inspection = null;
@@ -175,7 +253,7 @@
     users = checked ? [...new Set([...users, user])] : users.filter((item) => item !== user);
   }
 
-  function buildActions(): { actions?: ToolActions; validationError?: string } {
+  function buildActions(): { actions?: ToolActions; mcpError?: string } {
     const actions: ToolActions = {};
     const openCmd = parseCommandInput(openCommand);
     if (openPath.trim() || openCmd.length) {
@@ -211,11 +289,11 @@
       try {
         const parsed = JSON.parse(mcpConfigText);
         if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-          return { validationError: 'Configuração MCP deve ser um objeto JSON válido.' };
+          return { mcpError: 'A configuração MCP deve ser um objeto JSON válido (ex.: {"command": "..."}).' };
         }
         parsedMcpConfig = parsed as Record<string, unknown>;
       } catch {
-        return { validationError: 'Configuração MCP contém JSON inválido.' };
+        return { mcpError: 'JSON inválido. Verifique chaves, aspas e vírgulas.' };
       }
     }
     if (parsedMcpConfig || mcpInstructions.trim()) {
@@ -240,10 +318,12 @@
     event.preventDefault();
     if (!canSubmit) return;
     error = '';
+    mcpConfigError = '';
 
-    const { actions, validationError } = buildActions();
-    if (validationError) {
-      error = validationError;
+    const { actions, mcpError } = buildActions();
+    if (mcpError) {
+      mcpConfigError = mcpError;
+      actionsOpen = true;
       return;
     }
 
@@ -260,7 +340,7 @@
       description: description.trim() || null,
       version: version.trim() || null,
       status,
-      category: category.trim() || null,
+      category: null,
       tags: tags.length ? [...tags] : null,
       users: users.length ? [...users] : null,
       link: link.trim() || null,
@@ -312,11 +392,13 @@
                 bind:value={folderPath}
                 aria-label="Caminho da pasta"
                 placeholder="C:/projetos/minha-ferramenta ou /home/usuario/ferramenta"
+                onkeydown={handleFolderKeydown}
+                onpaste={handleFolderPaste}
               />
               <button class="button secondary" type="button" onclick={pickFolder} disabled={inspecting || busy}>
                 <FolderOpen size={15} aria-hidden="true" /> Escolher pasta
               </button>
-              <button class="button secondary" type="button" onclick={() => void inspect()} disabled={inspecting || busy || !folderPath.trim()}>
+              <button class="button subtle" type="button" onclick={() => void inspect()} disabled={inspecting || busy || !folderPath.trim()}>
                 {#if inspecting}<LoaderCircle size={15} class="spin" />{:else}<FolderSearch size={15} aria-hidden="true" />{/if} Ler pasta
               </button>
             </div>
@@ -362,11 +444,27 @@
         </p>
       {/if}
 
-      <div class="form-row">
+      <section class="identity-section" aria-label="Identidade da ferramenta">
+        <div class="form-row">
+          <label class="field">
+            <span>Nome *</span>
+            <input value={name} oninput={handleNameInput} aria-label="Nome" maxlength="100" placeholder="Minha ferramenta" />
+          </label>
+          <label class="field">
+            <span>Tipo *</span>
+            <select bind:value={type} aria-label="Tipo">
+              {#each toolTypeValues as value (value)}
+                <option value={value}>{toolTypeLabels[value]}</option>
+              {/each}
+            </select>
+          </label>
+        </div>
+
         <label class="field">
           <span>Id da ferramenta *</span>
           <input
-            bind:value={id}
+            value={id}
+            oninput={handleIdInput}
             aria-label="Id da ferramenta"
             placeholder="minha-ferramenta"
             minlength="2"
@@ -375,168 +473,165 @@
             aria-invalid={id.length > 0 && !idValid}
           />
           <small class={id.length > 0 && !idValid ? 'error-text' : ''}>
-            2–64 caracteres em kebab-case (ex.: meu-script).
+            2–64 caracteres em kebab-case (ex.: meu-script). Gerado automaticamente a partir do nome.
           </small>
         </label>
-        <label class="field">
-          <span>Nome *</span>
-          <input bind:value={name} aria-label="Nome" maxlength="100" placeholder="Minha ferramenta" />
-        </label>
-      </div>
 
-      <div class="form-row">
-        <label class="field">
-          <span>Tipo *</span>
-          <select bind:value={type} aria-label="Tipo">
-            {#each toolTypeValues as value (value)}
-              <option value={value}>{toolTypeLabels[value]}</option>
-            {/each}
-          </select>
+        <label class="field field-last">
+          <span>Descrição curta (opcional)</span>
+          <textarea bind:value={description} aria-label="Descrição" maxlength="500" rows="2" placeholder="O que esta ferramenta faz?"></textarea>
         </label>
-        <label class="field">
-          <span>Status</span>
-          <select bind:value={status} aria-label="Status">
-            {#each toolStatusValues as value (value)}
-              <option value={value}>{toolStatusLabels[value]}</option>
-            {/each}
-          </select>
-        </label>
-      </div>
+      </section>
 
-      <label class="field">
-        <span>Descrição (opcional)</span>
-        <textarea bind:value={description} aria-label="Descrição" maxlength="500" rows="2" placeholder="O que esta ferramenta faz?"></textarea>
-      </label>
+      <details class="section-details" open={detailsOpen}>
+        <summary>Detalhes opcionais (status, versão, tags, link, notas)</summary>
+        <div class="section-body">
+          <div class="form-row">
+            <label class="field">
+              <span>Status</span>
+              <select bind:value={status} aria-label="Status">
+                {#each toolStatusValues as value (value)}
+                  <option value={value}>{toolStatusLabels[value]}</option>
+                {/each}
+              </select>
+            </label>
+            <label class="field">
+              <span>Versão (opcional)</span>
+              <input bind:value={version} aria-label="Versão" maxlength="64" placeholder="0.1.0 ou 2026.1" />
+            </label>
+          </div>
 
-      <div class="form-row">
-        <label class="field">
-          <span>Versão (opcional)</span>
-          <input bind:value={version} aria-label="Versão" maxlength="64" placeholder="0.1.0 ou 2026.1" />
-        </label>
-        <label class="field">
-          <span>Categoria (opcional)</span>
-          <input bind:value={category} aria-label="Categoria" maxlength="64" placeholder="produtividade" />
-        </label>
-      </div>
+          <div class="form-row">
+            <label class="field">
+              <span>Tags (separadas por vírgula)</span>
+              <input bind:value={tagsText} aria-label="Tags" placeholder="python, cli, automacao" />
+            </label>
+            <label class="field">
+              <span>Link (opcional)</span>
+              <input bind:value={link} aria-label="Link" maxlength="512" placeholder="https://github.com/..." />
+            </label>
+          </div>
 
-      <div class="form-row">
-        <label class="field">
-          <span>Tags (opcional, separadas por vírgula)</span>
-          <input bind:value={tagsText} aria-label="Tags" placeholder="python, cli, automacao" />
-        </label>
-        <label class="field">
-          <span>Link (opcional)</span>
-          <input bind:value={link} aria-label="Link" maxlength="512" placeholder="https://github.com/..." />
-        </label>
-      </div>
+          <fieldset class="user-options">
+            <legend>Usuários (opcional)</legend>
+            <label><input type="checkbox" checked={users.includes('human')} onchange={(event) => toggleUser('human', event.currentTarget.checked)} /> Humano</label>
+            <label><input type="checkbox" checked={users.includes('agent')} onchange={(event) => toggleUser('agent', event.currentTarget.checked)} /> Agente</label>
+          </fieldset>
 
-      <fieldset class="user-options">
-        <legend>Usuários (opcional)</legend>
-        <label><input type="checkbox" checked={users.includes('human')} onchange={(event) => toggleUser('human', event.currentTarget.checked)} /> Humano</label>
-        <label><input type="checkbox" checked={users.includes('agent')} onchange={(event) => toggleUser('agent', event.currentTarget.checked)} /> Agente</label>
-      </fieldset>
+          <label class="field field-last">
+            <span>Notas em Markdown (opcional)</span>
+            <textarea bind:value={notes} aria-label="Notas" rows="2" placeholder="Requisitos, flags ou observações livres."></textarea>
+          </label>
+        </div>
+      </details>
 
-      <label class="field">
-        <span>Notas em Markdown (opcional)</span>
-        <textarea bind:value={notes} aria-label="Notas" rows="2" placeholder="Requisitos, flags ou observações livres."></textarea>
-      </label>
-
-      <details class="actions-details">
-        <summary>Ações opcionais (abrir, rodar, instalar, MCP, skill)</summary>
-        <div class="actions-body">
+      <details class="section-details actions-details" open={actionsOpen}>
+        <summary>Ações opcionais (abrir, rodar, instalar, servidor MCP, skill)</summary>
+        <div class="section-body actions-body">
           <p class="muted">Preencha apenas o que fizer sentido. Ações vazias não exibem botão na tela da ferramenta.</p>
 
-          <fieldset class="action-group">
-            <legend>Abrir (actions.open)</legend>
-            <div class="form-row">
-              <label class="field">
-                <span>Rótulo do botão</span>
-                <input bind:value={openLabel} placeholder="Abrir" />
-              </label>
-              <label class="field">
-                <span>Arquivo, pasta ou URL</span>
-                <input bind:value={openPath} placeholder="ui/index.html ou https://..." />
-              </label>
-            </div>
-            <div class="form-row">
-              <label class="field">
-                <span>Ou comando (argv)</span>
-                <input bind:value={openCommand} placeholder='meu-app --flag ou ["meu-app"]' />
-              </label>
-              <label class="field">
-                <span>Diretório de trabalho (cwd)</span>
-                <input bind:value={openCwd} placeholder="." />
-              </label>
-            </div>
-          </fieldset>
+          <div class="action-groups">
+            <fieldset class="action-group" data-recommended={type === 'app'}>
+              <legend>Abrir arquivo, pasta ou URL</legend>
+              <div class="form-row">
+                <label class="field">
+                  <span>Rótulo do botão</span>
+                  <input bind:value={openLabel} placeholder="Abrir" />
+                </label>
+                <label class="field">
+                  <span>Arquivo, pasta ou endereço</span>
+                  <input bind:value={openPath} placeholder="ui/index.html ou https://..." />
+                </label>
+              </div>
+              <div class="form-row">
+                <label class="field">
+                  <span>Ou comando para abrir</span>
+                  <input bind:value={openCommand} placeholder='meu-app --flag' />
+                </label>
+                <label class="field">
+                  <span>Pasta de execução</span>
+                  <input bind:value={openCwd} placeholder="." />
+                </label>
+              </div>
+            </fieldset>
 
-          <fieldset class="action-group">
-            <legend>Rodar (actions.run)</legend>
-            <div class="form-row">
+            <fieldset class="action-group" data-recommended={type === 'cli'}>
+              <legend>Rodar comando</legend>
+              <div class="form-row">
+                <label class="field">
+                  <span>Rótulo do botão</span>
+                  <input bind:value={runLabel} placeholder="Rodar" />
+                </label>
+                <label class="field">
+                  <span>Pasta de execução</span>
+                  <input bind:value={runCwd} placeholder="." />
+                </label>
+              </div>
               <label class="field">
-                <span>Rótulo do botão</span>
-                <input bind:value={runLabel} placeholder="Rodar" />
+                <span>Comando (executado diretamente, sem shell)</span>
+                <input bind:value={runCommand} aria-label="Comando para rodar" placeholder='python main.py' />
               </label>
-              <label class="field">
-                <span>Diretório de trabalho (cwd)</span>
-                <input bind:value={runCwd} placeholder="." />
-              </label>
-            </div>
-            <label class="field">
-              <span>Comando (argv, sem shell)</span>
-              <input bind:value={runCommand} aria-label="Comando para rodar" placeholder='python main.py ou ["python", "main.py"]' />
-            </label>
-          </fieldset>
+            </fieldset>
 
-          <fieldset class="action-group">
-            <legend>Instalar (actions.install)</legend>
-            <div class="form-row">
+            <fieldset class="action-group" data-recommended={false}>
+              <legend>Instalar</legend>
+              <div class="form-row">
+                <label class="field">
+                  <span>Rótulo do botão</span>
+                  <input bind:value={installLabel} placeholder="Instalar" />
+                </label>
+                <label class="field">
+                  <span>Comando de instalação</span>
+                  <input bind:value={installCommand} placeholder="pip install -r requirements.txt" />
+                </label>
+              </div>
               <label class="field">
-                <span>Rótulo do botão</span>
-                <input bind:value={installLabel} placeholder="Instalar" />
+                <span>Instruções de instalação (Markdown)</span>
+                <textarea bind:value={installInstructions} rows="2" placeholder="Passos manuais ou requisitos."></textarea>
               </label>
-              <label class="field">
-                <span>Comando de instalação (argv)</span>
-                <input bind:value={installCommand} placeholder="pip install -r requirements.txt" />
-              </label>
-            </div>
-            <label class="field">
-              <span>Instruções de instalação (Markdown)</span>
-              <textarea bind:value={installInstructions} rows="2" placeholder="Passos manuais ou requisitos."></textarea>
-            </label>
-          </fieldset>
+            </fieldset>
 
-          <fieldset class="action-group">
-            <legend>MCP (actions.mcp)</legend>
-            <div class="form-row">
+            <fieldset class="action-group" data-recommended={type === 'mcp'}>
+              <legend>Servidor MCP</legend>
+              <div class="form-row">
+                <label class="field">
+                  <span>Nome do servidor</span>
+                  <input bind:value={mcpServerName} placeholder={id || 'meu-mcp'} />
+                </label>
+                <label class="field">
+                  <span>Instruções de uso</span>
+                  <input bind:value={mcpInstructions} placeholder="Instruções breves em Markdown" />
+                </label>
+              </div>
               <label class="field">
-                <span>Nome do servidor (serverName)</span>
-                <input bind:value={mcpServerName} placeholder={id || 'meu-mcp'} />
+                <span>Configuração JSON do servidor</span>
+                <textarea
+                  bind:value={mcpConfigText}
+                  oninput={() => { if (mcpConfigError) mcpConfigError = ''; }}
+                  rows="3"
+                  aria-invalid={Boolean(mcpConfigError)}
+                  placeholder={'{"command": "python", "args": ["server.py"]}'}
+                ></textarea>
+                {#if mcpConfigError}
+                  <small class="error-text" role="alert">{mcpConfigError}</small>
+                {/if}
               </label>
-              <label class="field">
-                <span>Instruções MCP</span>
-                <input bind:value={mcpInstructions} placeholder="Instruções breves em Markdown" />
-              </label>
-            </div>
-            <label class="field">
-              <span>Trecho JSON de configuração (config)</span>
-              <textarea bind:value={mcpConfigText} rows="3" placeholder={'{"command": "python", "args": ["server.py"]}'}></textarea>
-            </label>
-          </fieldset>
+            </fieldset>
 
-          <fieldset class="action-group">
-            <legend>Skill (actions.skill)</legend>
-            <div class="form-row">
-              <label class="field">
-                <span>Arquivo principal (entry)</span>
-                <input bind:value={skillEntry} placeholder="SKILL.md" />
-              </label>
-              <label class="field">
-                <span>Instruções da skill</span>
-                <input bind:value={skillInstructions} placeholder="Como instalar ou usar a skill" />
-              </label>
-            </div>
-          </fieldset>
+            <fieldset class="action-group" data-recommended={type === 'skill'}>
+              <legend>Skill para agentes</legend>
+              <div class="form-row">
+                <label class="field">
+                  <span>Arquivo principal</span>
+                  <input bind:value={skillEntry} placeholder="SKILL.md" />
+                </label>
+                <label class="field">
+                  <span>Instruções da skill</span>
+                  <input bind:value={skillInstructions} placeholder="Como instalar ou usar a skill" />
+                </label>
+              </div>
+            </fieldset>
+          </div>
         </div>
       </details>
 
@@ -571,29 +666,35 @@
   .checkbox-inline { display: inline-flex; align-items: center; gap: 8px; color: var(--color-text-muted); font-size: 11px; }
   .checkbox-inline input { accent-color: var(--color-accent); }
   .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .identity-section { margin-bottom: 14px; }
   .field { display: grid; gap: 6px; margin-bottom: 12px; }
+  .field-last { margin-bottom: 0; }
   .field > span, legend { color: var(--color-text); font-size: 12px; font-weight: 600; }
   input:not([type='checkbox']), select, textarea { width: 100%; min-height: 36px; padding: 7px 10px; border: 1px solid var(--color-border); border-radius: 7px; background: var(--color-surface); color: var(--color-text); font-size: 12px; }
   input:disabled { opacity: .6; cursor: not-allowed; }
   textarea { resize: vertical; font-family: inherit; }
-  .field small { color: var(--color-text-faint); font-size: 10px; font-weight: 400; }
+  .field small { color: var(--color-text-muted); font-size: 11px; font-weight: 400; }
   .error-text { color: var(--color-danger) !important; }
   .user-options { display: flex; gap: 18px; margin: 0 0 13px; padding: 0; border: 0; }
   .user-options legend { margin-bottom: 7px; }
   .user-options label { display: inline-flex; align-items: center; gap: 7px; color: var(--color-text-muted); font-size: 12px; }
   .user-options input { accent-color: var(--color-accent); }
-  .actions-details { margin-top: 8px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
-  .actions-details summary { padding: 11px 13px; cursor: pointer; color: var(--color-text); font-size: 12px; font-weight: 600; }
-  .actions-body { display: grid; gap: 12px; padding: 0 13px 13px; border-top: 1px solid var(--color-border); }
-  .actions-body .muted { margin-top: 10px; color: var(--color-text-muted); font-size: 11px; }
+  .section-details { margin-top: 10px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
+  .section-details summary { padding: 11px 13px; cursor: pointer; color: var(--color-text); font-size: 12px; font-weight: 600; }
+  .section-body { display: grid; gap: 12px; padding: 13px; border-top: 1px solid var(--color-border); }
+  .actions-body .muted { color: var(--color-text-muted); font-size: 11px; }
+  .action-groups { display: flex; flex-direction: column; gap: 12px; }
   .action-group { margin: 0; padding: 11px 12px 2px; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-bg-elevated); }
+  .action-group[data-recommended='true'] { order: -1; border-color: var(--color-accent); }
   .action-group legend { padding: 0 6px; color: var(--color-accent-hover); font-size: 11px; }
   .form-error { margin-top: 10px; padding: 9px 10px; border: 1px solid rgba(248,113,113,.25); border-radius: 7px; background: var(--color-danger-soft); color: var(--color-danger); font-size: 12px; }
   .form-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 18px; }
   .button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; padding: 0 13px; border: 1px solid var(--color-border); border-radius: 7px; font-size: 12px; font-weight: 600; white-space: nowrap; }
   .button:disabled { cursor: not-allowed; opacity: .5; }
   .secondary { background: var(--color-surface-2); color: var(--color-text); }
-  .primary { border-color: var(--color-accent); background: var(--color-accent); color: white; }
+  .subtle { background: transparent; color: var(--color-text-muted); border-color: transparent; }
+  .subtle:hover:not(:disabled) { background: var(--color-surface-2); color: var(--color-text); border-color: var(--color-border); }
+  .primary { border-color: var(--color-accent-strong); background: var(--color-accent-strong); color: white; }
   :global(.spin) { animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   @media(max-width: 560px) { .form-row { grid-template-columns: 1fr; gap: 0; } }

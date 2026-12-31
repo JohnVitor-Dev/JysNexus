@@ -292,6 +292,47 @@ pub struct ToolCard {
     pub actions: Option<ToolActions>,
 }
 
+impl ToolCard {
+    /// Remove o campo legado `category` após mesclar seu valor (se não vazio) em `tags`,
+    /// evitando duplicatas sem diferenciar maiúsculas/minúsculas.
+    /// Retorna `true` se o campo `category` estava presente e foi removido.
+    pub fn normalize_legacy_category(&mut self) -> bool {
+        let Some(cat) = self.category.take() else {
+            return false;
+        };
+        let merged = merge_legacy_category_into_tags(self.tags.as_deref(), Some(&cat));
+        if !merged.is_empty() || self.tags.is_some() {
+            self.tags = Some(merged);
+        }
+        true
+    }
+}
+
+/// Mescla um valor legado de `category` na lista de `tags`, preservando tags existentes
+/// (ordem e capitalização originais) e evitando duplicatas sem diferenciar maiúsculas/minúsculas.
+pub fn merge_legacy_category_into_tags(tags: Option<&[String]>, category: Option<&str>) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    if let Some(existing) = tags {
+        for raw in existing {
+            let tag = raw.trim();
+            if tag.is_empty() {
+                continue;
+            }
+            if seen.insert(tag.to_lowercase()) {
+                out.push(tag.to_string());
+            }
+        }
+    }
+    if let Some(raw_cat) = category {
+        let cat = raw_cat.trim();
+        if !cat.is_empty() && seen.insert(cat.to_lowercase()) {
+            out.push(cat.to_string());
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // Catálogo / problemas / inspeção
 // ---------------------------------------------------------------------------
@@ -392,6 +433,7 @@ impl Tool {
         path_exists: bool,
         warnings: Vec<ToolIssue>,
     ) -> Self {
+        let tags = merge_legacy_category_into_tags(card.tags.as_deref(), card.category.as_deref());
         Self {
             id: card.id.clone(),
             name: card.name.clone(),
@@ -400,7 +442,7 @@ impl Tool {
             version: card.version.clone().unwrap_or_default(),
             status: card.status.unwrap_or_default(),
             category: card.category.clone().unwrap_or_default(),
-            tags: card.tags.clone().unwrap_or_default(),
+            tags,
             users: card.users.clone().unwrap_or_default(),
             link: card.link.clone(),
             notes: card.notes.clone().unwrap_or_default(),

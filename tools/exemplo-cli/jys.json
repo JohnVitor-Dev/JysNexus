@@ -6,8 +6,7 @@
   "description": "Saudação por linha de comando em Python.",
   "version": "0.1.0",
   "status": "ready",
-  "category": "exemplos",
-  "tags": ["python", "cli"],
+  "tags": ["python", "cli", "exemplos"],
   "users": ["human", "agent"],
   "notes": "Requer Python 3.11+.\n\nFlags disponíveis:\n- `--nome <texto>`: nome a cumprimentar (padrão: `mundo`).\n- `--maiusculas`: exibe a saudação em maiúsculas.\n- `--vezes <n>`: quantas vezes repetir a saudação (padrão: `1`).",
   "actions": {

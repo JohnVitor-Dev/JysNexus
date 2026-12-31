@@ -30,8 +30,7 @@ O JysNexus é apenas um catálogo: o arquivo `jys.json` é uma **ficha informati
   "description": "Lê textos locais e gera um resumo rápido no terminal.",
   "version": "0.2.0",
   "status": "ready",
-  "category": "produtividade",
-  "tags": ["python", "resumo", "texto"],
+  "tags": ["python", "resumo", "texto", "produtividade"],
   "users": ["human", "agent"],
   "link": "https://github.com/usuario/meu-leitor",
   "notes": "Requer Python 3.11+. Aceita `--texto` e `--maiusculas`.",
@@ -65,7 +64,7 @@ O JysNexus é apenas um catálogo: o arquivo `jys.json` é uma **ficha informati
 | `description` | `string` | não | Descrição curta exibida no card e na busca (até 500 caracteres). |
 | `version` | `string` | não | Texto livre de versão (ex.: `"0.1.0"`, `"2026.1"`, `"beta"`), até 64 caracteres. |
 | `status` | `string` | não | `"idea"`, `"development"`, `"ready"` ou `"archived"`. Padrão: `"development"`. |
-| `category` | `string` | não | Categoria livre curta (até 64 caracteres). |
+| `category` | `string` | não | **Legado/depreciado.** Aceito para compatibilidade (até 64 caracteres) e incorporado automaticamente em `tags` na leitura, sem modificar o `jys.json` da ferramenta. Prefira usar `tags`. |
 | `tags` | `string[]` | não | Lista livre de tags (até 32 itens, cada um até 32 caracteres). |
 | `users` | `string[]` | não | Quem usa a ferramenta: subconjunto único de `["human", "agent"]`. |
 | `link` | `string` | não | Link externo ou URL de repositório (até 512 caracteres). |

@@ -6,8 +6,7 @@
   "description": "Checklist interativo que abre diretamente no navegador do sistema.",
   "version": "0.1.0",
   "status": "ready",
-  "category": "exemplos",
-  "tags": ["html", "checklist"],
+  "tags": ["html", "checklist", "exemplos"],
   "users": ["human"],
   "actions": {
     "open": {

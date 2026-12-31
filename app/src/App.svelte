@@ -1,23 +1,41 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import {
+    AppWindow,
     ArchiveRestore,
+    Box,
     Boxes,
+    ChevronRight,
     CircleHelp,
+    Clock,
     Command,
+    Folder,
+    LayoutGrid,
     PanelLeftClose,
     PanelLeftOpen,
+    Plug,
     Plus,
     Search,
     Settings,
+    Sparkles,
+    Star,
+    Terminal,
     TriangleAlert,
-    Wrench,
   } from 'lucide-svelte';
-  import type { OrganizationView, PreferenceMap, RecentTool, Tool, ToolSnapshot } from './lib/api';
+  import type {
+    OrganizationView,
+    PreferenceMap,
+    RecentTool,
+    Tool,
+    ToolSnapshot,
+    ToolType,
+  } from './lib/api';
   import { errorMessage } from './lib/api';
   import { defaultBindings, type AppBindings } from './lib/bindings';
+  import { toolTypeLabels, toolTypeValues, type CatalogView } from './lib/presentation';
   import AddToolDialog from './components/AddToolDialog.svelte';
   import Catalog from './components/Catalog.svelte';
+  import CollectionsDialog from './components/CollectionsDialog.svelte';
   import CommandPalette from './components/CommandPalette.svelte';
   import KeyboardHelp from './components/KeyboardHelp.svelte';
   import Orphans from './components/Orphans.svelte';
@@ -28,6 +46,7 @@
   let { bindings = defaultBindings }: { bindings?: AppBindings } = $props();
   type Page = 'catalog' | 'problems' | 'orphans';
   type Toast = { id: number; message: string; kind: 'success' | 'error' | 'info' };
+
   let snapshot = $state<ToolSnapshot | null>(null);
   let organization = $state<OrganizationView | null>(null);
   let recents = $state<RecentTool[]>([]);
@@ -35,18 +54,22 @@
   let loadError = $state('');
   let scanning = $state(false);
   let page = $state<Page>('catalog');
+  let catalogView = $state<CatalogView>({ kind: 'all' });
   let selectedId = $state<string | null>(null);
   let sidebarCollapsed = $state(false);
   let paletteOpen = $state(false);
   let helpOpen = $state(false);
   let addToolOpen = $state(false);
   let preferencesOpen = $state(false);
+  let collectionsOpen = $state(false);
   let toasts = $state<Toast[]>([]);
   let nextToastId = 0;
   let pendingG = false;
   let pendingGTimer: ReturnType<typeof setTimeout> | undefined;
   let restoreFocus: HTMLElement | null = null;
-  let activeTool = $derived(snapshot?.tools.find((tool) => tool.id === selectedId) ?? null);
+
+  let tools = $derived(snapshot?.tools ?? []);
+  let activeTool = $derived(tools.find((tool) => tool.id === selectedId) ?? null);
   let allIssues = $derived.by(() => {
     if (!snapshot) return [];
     const seen = new Set<string>();
@@ -59,6 +82,46 @@
   });
   let issueCount = $derived(allIssues.length);
   let orphanCount = $derived(organization?.orphans.length ?? 0);
+  let collections = $derived(organization?.collections ?? []);
+
+  let toolIds = $derived(new Set(tools.map((tool) => tool.id)));
+  let favoriteCount = $derived(
+    tools.filter((tool) => Boolean(organization?.tools[tool.id]?.favorite)).length,
+  );
+  let recentCount = $derived(
+    recents.filter((item) => toolIds.has(item.toolId)).length,
+  );
+  let typeCounts = $derived.by(() => {
+    const counts: Record<ToolType, number> = {
+      app: 0,
+      cli: 0,
+      mcp: 0,
+      skill: 0,
+      other: 0,
+    };
+    for (const tool of tools) {
+      counts[tool.type] += 1;
+    }
+    return counts;
+  });
+  let collectionCounts = $derived.by(() => {
+    const counts: Record<string, number> = {};
+    for (const tool of tools) {
+      const assigned = organization?.tools[tool.id]?.collections ?? [];
+      for (const id of assigned) {
+        counts[id] = (counts[id] ?? 0) + 1;
+      }
+    }
+    return counts;
+  });
+
+  function isViewActive(next: CatalogView): boolean {
+    if (selectedId || page !== 'catalog') return false;
+    if (catalogView.kind !== next.kind) return false;
+    if (catalogView.kind === 'type' && next.kind === 'type') return catalogView.value === next.value;
+    if (catalogView.kind === 'collection' && next.kind === 'collection') return catalogView.id === next.id;
+    return true;
+  }
 
   onMount(() => {
     void initialize();
@@ -156,44 +219,62 @@
     });
   }
 
-  function openPalette(): void {
+  function rememberFocus(): void {
     restoreFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  }
+
+  function restoreLastFocus(): void {
+    queueMicrotask(() => restoreFocus?.focus());
+  }
+
+  function openPalette(): void {
+    rememberFocus();
     paletteOpen = true;
   }
 
   function closePalette(): void {
     paletteOpen = false;
-    queueMicrotask(() => restoreFocus?.focus());
+    restoreLastFocus();
   }
 
   function openHelp(): void {
-    restoreFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    rememberFocus();
     helpOpen = true;
   }
 
   function closeHelp(): void {
     helpOpen = false;
-    queueMicrotask(() => restoreFocus?.focus());
+    restoreLastFocus();
   }
 
   function openAddTool(): void {
-    restoreFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    rememberFocus();
     addToolOpen = true;
   }
 
   function closeAddTool(): void {
     addToolOpen = false;
-    queueMicrotask(() => restoreFocus?.focus());
+    restoreLastFocus();
   }
 
   function openPreferences(): void {
-    restoreFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    rememberFocus();
     preferencesOpen = true;
   }
 
   function closePreferences(): void {
     preferencesOpen = false;
-    queueMicrotask(() => restoreFocus?.focus());
+    restoreLastFocus();
+  }
+
+  function openCollections(): void {
+    rememberFocus();
+    collectionsOpen = true;
+  }
+
+  function closeCollections(): void {
+    collectionsOpen = false;
+    restoreLastFocus();
   }
 
   async function handleToolAdded(added: Tool): Promise<void> {
@@ -241,6 +322,12 @@
     });
   }
 
+  function selectCatalogView(next: CatalogView): void {
+    catalogView = next;
+    selectedId = null;
+    page = 'catalog';
+  }
+
   function goCatalog(): void {
     selectedId = null;
     page = 'catalog';
@@ -257,12 +344,13 @@
       else openPalette();
       return;
     }
-    if (paletteOpen || helpOpen || addToolOpen || preferencesOpen) {
+    if (paletteOpen || helpOpen || addToolOpen || preferencesOpen || collectionsOpen) {
       if (event.key === 'Escape') {
         if (paletteOpen) closePalette();
         else if (helpOpen) closeHelp();
         else if (addToolOpen) closeAddTool();
-        else closePreferences();
+        else if (preferencesOpen) closePreferences();
+        else closeCollections();
       }
       return;
     }
@@ -293,54 +381,227 @@
 <div class={sidebarCollapsed ? 'shell collapsed' : 'shell'}>
   <aside class="sidebar" aria-label="Navegação principal">
     <div class="brand">
-      <span class="brand-mark" aria-hidden="true"><Boxes size={19} /></span>
+      <span class="brand-mark" aria-hidden="true"><Boxes size={18} /></span>
       {#if !sidebarCollapsed}<span class="brand-name">JysNexus</span>{/if}
     </div>
-    <nav class="side-nav" aria-label="Seções">
-      <button class={!selectedId && page === 'catalog' ? 'nav-item active' : 'nav-item'} type="button" aria-current={!selectedId && page === 'catalog' ? 'page' : undefined} onclick={goCatalog} title={sidebarCollapsed ? 'Catálogo' : undefined}>
-        <Wrench size={17} aria-hidden="true" />{#if !sidebarCollapsed}<span>Catálogo</span>{/if}
+
+    <div class="sidebar-scroll">
+      <nav class="side-section" aria-label="Visões">
+        {#if !sidebarCollapsed}<p class="side-label">Visões</p>{/if}
+        <button
+          class={isViewActive({ kind: 'all' }) ? 'nav-item active' : 'nav-item'}
+          type="button"
+          aria-current={isViewActive({ kind: 'all' }) ? 'page' : undefined}
+          onclick={() => selectCatalogView({ kind: 'all' })}
+          title={sidebarCollapsed ? 'Todas' : undefined}
+        >
+          <LayoutGrid size={16} aria-hidden="true" />
+          {#if !sidebarCollapsed}
+            <span class="nav-text">Todas</span>
+            <span class="nav-count">{tools.length}</span>
+          {/if}
+        </button>
+        <button
+          class={isViewActive({ kind: 'favorites' }) ? 'nav-item active' : 'nav-item'}
+          type="button"
+          aria-current={isViewActive({ kind: 'favorites' }) ? 'page' : undefined}
+          onclick={() => selectCatalogView({ kind: 'favorites' })}
+          title={sidebarCollapsed ? 'Favoritas' : undefined}
+        >
+          <Star size={16} aria-hidden="true" />
+          {#if !sidebarCollapsed}
+            <span class="nav-text">Favoritas</span>
+            <span class="nav-count">{favoriteCount}</span>
+          {/if}
+        </button>
+        <button
+          class={isViewActive({ kind: 'recents' }) ? 'nav-item active' : 'nav-item'}
+          type="button"
+          aria-current={isViewActive({ kind: 'recents' }) ? 'page' : undefined}
+          onclick={() => selectCatalogView({ kind: 'recents' })}
+          title={sidebarCollapsed ? 'Recentes' : undefined}
+        >
+          <Clock size={16} aria-hidden="true" />
+          {#if !sidebarCollapsed}
+            <span class="nav-text">Recentes</span>
+            <span class="nav-count">{recentCount}</span>
+          {/if}
+        </button>
+      </nav>
+
+      <nav class="side-section" aria-label="Tipos">
+        {#if !sidebarCollapsed}<p class="side-label">Tipos</p>{/if}
+        {#each toolTypeValues as toolType (toolType)}
+          <button
+            class={isViewActive({ kind: 'type', value: toolType }) ? 'nav-item active' : 'nav-item'}
+            type="button"
+            aria-current={isViewActive({ kind: 'type', value: toolType }) ? 'page' : undefined}
+            onclick={() => selectCatalogView({ kind: 'type', value: toolType })}
+            title={sidebarCollapsed ? toolTypeLabels[toolType] : undefined}
+          >
+            {#if toolType === 'app'}
+              <AppWindow size={16} aria-hidden="true" />
+            {:else if toolType === 'cli'}
+              <Terminal size={16} aria-hidden="true" />
+            {:else if toolType === 'mcp'}
+              <Plug size={16} aria-hidden="true" />
+            {:else if toolType === 'skill'}
+              <Sparkles size={16} aria-hidden="true" />
+            {:else}
+              <Box size={16} aria-hidden="true" />
+            {/if}
+            {#if !sidebarCollapsed}
+              <span class="nav-text">{toolTypeLabels[toolType]}</span>
+              <span class="nav-count">{typeCounts[toolType]}</span>
+            {/if}
+          </button>
+        {/each}
+      </nav>
+
+      <nav class="side-section" aria-label="Coleções">
+        {#if !sidebarCollapsed}
+          <div class="side-label-row">
+            <p class="side-label">Coleções</p>
+            <button
+              class="side-add-btn"
+              type="button"
+              aria-label="Gerenciar coleções"
+              title="Gerenciar coleções"
+              onclick={openCollections}
+              disabled={!organization}
+            >
+              <Plus size={14} aria-hidden="true" />
+            </button>
+          </div>
+        {/if}
+        {#each collections as collection (collection.id)}
+          <button
+            class={isViewActive({ kind: 'collection', id: collection.id }) ? 'nav-item active' : 'nav-item'}
+            type="button"
+            aria-current={isViewActive({ kind: 'collection', id: collection.id }) ? 'page' : undefined}
+            onclick={() => selectCatalogView({ kind: 'collection', id: collection.id })}
+            title={sidebarCollapsed ? collection.name : undefined}
+          >
+            <span
+              class="collection-dot"
+              style={`background:${collection.color || 'var(--color-accent)'}`}
+              aria-hidden="true"
+            ></span>
+            {#if !sidebarCollapsed}
+              <span class="nav-text">{collection.name}</span>
+              <span class="nav-count">{collectionCounts[collection.id] ?? 0}</span>
+            {/if}
+          </button>
+        {/each}
+        {#if sidebarCollapsed}
+          <button
+            class="nav-item"
+            type="button"
+            aria-label="Gerenciar coleções"
+            title="Gerenciar coleções"
+            onclick={openCollections}
+            disabled={!organization}
+          >
+            <Folder size={16} aria-hidden="true" />
+          </button>
+        {:else if !collections.length}
+          <button
+            class="nav-empty-action"
+            type="button"
+            onclick={openCollections}
+            disabled={!organization}
+          >
+            Criar coleção…
+          </button>
+        {/if}
+      </nav>
+    </div>
+
+    <div class="sidebar-bottom" aria-label="Manutenção">
+      <button
+        class={page === 'problems' && !selectedId ? 'nav-item active' : 'nav-item'}
+        type="button"
+        aria-current={page === 'problems' && !selectedId ? 'page' : undefined}
+        onclick={() => { selectedId = null; page = 'problems'; }}
+        title={sidebarCollapsed ? 'Problemas' : undefined}
+      >
+        <TriangleAlert size={16} aria-hidden="true" />
+        {#if !sidebarCollapsed}<span class="nav-text">Problemas</span>{/if}
+        {#if issueCount > 0}
+          <span class="issue-count" aria-label={`${issueCount} problemas`}>{issueCount}</span>
+        {/if}
       </button>
-      <button class={page === 'problems' && !selectedId ? 'nav-item active' : 'nav-item'} type="button" aria-current={page === 'problems' && !selectedId ? 'page' : undefined} onclick={() => { selectedId = null; page = 'problems'; }} title={sidebarCollapsed ? 'Problemas' : undefined}>
-        <TriangleAlert size={17} aria-hidden="true" />{#if !sidebarCollapsed}<span>Problemas</span>{/if}
-        {#if issueCount}<span class="issue-count" aria-label={`${issueCount} problemas`}>{issueCount}</span>{/if}
-      </button>
-      {#if orphanCount}
-        <button class={page === 'orphans' && !selectedId ? 'nav-item active' : 'nav-item'} type="button" aria-current={page === 'orphans' && !selectedId ? 'page' : undefined} onclick={() => { selectedId = null; page = 'orphans'; }} title={sidebarCollapsed ? 'Órfãos' : undefined}>
-          <ArchiveRestore size={17} aria-hidden="true" />{#if !sidebarCollapsed}<span>Órfãos</span>{/if}
+      {#if orphanCount > 0}
+        <button
+          class={page === 'orphans' && !selectedId ? 'nav-item active' : 'nav-item'}
+          type="button"
+          aria-current={page === 'orphans' && !selectedId ? 'page' : undefined}
+          onclick={() => { selectedId = null; page = 'orphans'; }}
+          title={sidebarCollapsed ? 'Órfãos' : undefined}
+        >
+          <ArchiveRestore size={16} aria-hidden="true" />
+          {#if !sidebarCollapsed}<span class="nav-text">Órfãos</span>{/if}
           <span class="issue-count orphan-count" aria-label={`${orphanCount} órfãos`}>{orphanCount}</span>
         </button>
       {/if}
-    </nav>
-    <button class="nav-item add-tool" type="button" onclick={openAddTool} title={sidebarCollapsed ? 'Adicionar ferramenta' : undefined}>
-      <Plus size={17} aria-hidden="true" />{#if !sidebarCollapsed}<span>Adicionar ferramenta</span>{/if}
-    </button>
-    <div class="sidebar-bottom">
-      <button class="nav-item help-link" type="button" onclick={openPreferences} title={sidebarCollapsed ? 'Preferências' : undefined}>
-        <Settings size={17} aria-hidden="true" />{#if !sidebarCollapsed}<span>Preferências</span>{/if}
+      <button
+        class="nav-item"
+        type="button"
+        onclick={openPreferences}
+        title={sidebarCollapsed ? 'Preferências' : undefined}
+      >
+        <Settings size={16} aria-hidden="true" />
+        {#if !sidebarCollapsed}<span class="nav-text">Preferências</span>{/if}
       </button>
-      <button class="nav-item help-link" type="button" onclick={openHelp} title={sidebarCollapsed ? 'Atalhos de teclado' : undefined}>
-        <CircleHelp size={17} aria-hidden="true" />{#if !sidebarCollapsed}<span>Atalhos de teclado</span>{/if}
+      <button
+        class="nav-item"
+        type="button"
+        onclick={openHelp}
+        title={sidebarCollapsed ? 'Atalhos de teclado' : undefined}
+      >
+        <CircleHelp size={16} aria-hidden="true" />
+        {#if !sidebarCollapsed}<span class="nav-text">Atalhos de teclado</span>{/if}
       </button>
-      <button class="nav-item collapse-control" type="button" onclick={changeSidebar} aria-label={sidebarCollapsed ? 'Expandir menu lateral' : 'Recolher menu lateral'}>
-        {#if sidebarCollapsed}<PanelLeftOpen size={17} aria-hidden="true" />{:else}<PanelLeftClose size={17} aria-hidden="true" />{/if}
-        {#if !sidebarCollapsed}<span>Recolher menu</span>{/if}
+      <button
+        class="nav-item collapse-control"
+        type="button"
+        onclick={changeSidebar}
+        aria-label={sidebarCollapsed ? 'Expandir menu lateral' : 'Recolher menu lateral'}
+        title={sidebarCollapsed ? 'Expandir menu' : undefined}
+      >
+        {#if sidebarCollapsed}
+          <PanelLeftOpen size={16} aria-hidden="true" />
+        {:else}
+          <PanelLeftClose size={16} aria-hidden="true" />
+          <span class="nav-text">Recolher menu</span>
+        {/if}
       </button>
-      {#if !sidebarCollapsed}<p class="sidebar-foot">JysNexus · v2</p>{/if}
     </div>
   </aside>
 
   <div class="workspace">
     <header class="topbar">
       <div class="topbar-context">
-        <span class="topbar-mark"><Boxes size={15} aria-hidden="true" /></span>
-        <span>{selectedId && activeTool ? activeTool.name : page === 'problems' ? 'Problemas' : page === 'orphans' ? 'Órfãos' : 'Catálogo'}</span>
+        <span class="topbar-mark" aria-hidden="true"><Boxes size={15} /></span>
+        {#if selectedId && activeTool}
+          <nav class="breadcrumb" aria-label="Navegação de contexto">
+            <button class="breadcrumb-link" type="button" onclick={goCatalog}>Catálogo</button>
+            <ChevronRight size={14} aria-hidden="true" />
+            <span class="breadcrumb-current" aria-current="page">{activeTool.name}</span>
+          </nav>
+        {:else}
+          <span class="context-label">
+            {page === 'problems' ? 'Problemas' : page === 'orphans' ? 'Órfãos' : 'Catálogo'}
+          </span>
+        {/if}
       </div>
       <div class="topbar-actions">
         <button class="search-trigger" type="button" onclick={openPalette} aria-label="Buscar ferramentas e ações (Ctrl K)">
           <Search size={15} aria-hidden="true" /><span>Buscar ferramentas…</span><kbd><Command size={10} /> K</kbd>
         </button>
-        <button class="help-trigger" type="button" aria-label="Atalhos de teclado" onclick={openHelp}>?</button>
-        <button class="button primary" type="button" onclick={openAddTool}><Plus size={15} aria-hidden="true" /> Adicionar ferramenta</button>
+        <button class="button primary" type="button" onclick={openAddTool}>
+          <Plus size={15} aria-hidden="true" /> Adicionar ferramenta
+        </button>
       </div>
     </header>
 
@@ -354,7 +615,7 @@
           <ToolDetail
             tool={activeTool}
             {organization}
-            tools={snapshot?.tools ?? []}
+            {tools}
             {bindings}
             onBack={goCatalog}
             onToast={addToast}
@@ -370,19 +631,22 @@
       {:else if page === 'orphans'}
         <Orphans
           orphans={organization?.orphans ?? []}
-          tools={snapshot?.tools ?? []}
+          {tools}
           {bindings}
           onOrgChange={applyOrganization}
           onToast={addToast}
         />
       {:else}
         <Catalog
-          tools={snapshot?.tools ?? []}
+          {tools}
           issues={allIssues}
           {organization}
           {recents}
           {bindings}
+          view={catalogView}
           onOpen={openTool}
+          onAddTool={openAddTool}
+          onManageCollections={openCollections}
           onOrgChange={applyOrganization}
           onToast={addToast}
         />
@@ -411,6 +675,15 @@
     ]}
   />
 {/if}
+{#if collectionsOpen && organization}
+  <CollectionsDialog
+    {organization}
+    {bindings}
+    onClose={closeCollections}
+    onOrgChange={applyOrganization}
+    onToast={addToast}
+  />
+{/if}
 {#if preferencesOpen}
   <PreferencesDialog {bindings} onClose={closePreferences} onToast={addToast} />
 {/if}
@@ -420,84 +693,562 @@
 {/if}
 
 <style>
-  .shell { display: flex; width: 100%; height: 100vh; overflow: hidden; background: radial-gradient(1000px 450px at 80% -15%, rgba(139,92,246,.1), transparent 60%), var(--color-bg); }
-  .sidebar { z-index: 2; display: flex; width: var(--sidebar-width); flex: 0 0 auto; flex-direction: column; padding: 16px 12px 12px; border-right: 1px solid var(--color-border); background: var(--color-bg-elevated); transition: width var(--transition-base); }
-  .shell.collapsed .sidebar { width: var(--sidebar-width-collapsed); padding-right: 9px; padding-left: 9px; }
-  .brand { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 5px; margin-bottom: 23px; white-space: nowrap; }
-  .brand-mark { display: grid; place-items: center; width: 32px; height: 32px; flex: 0 0 auto; border-radius: 9px; background: linear-gradient(135deg, var(--color-accent-hover), var(--color-accent-strong)); color: white; box-shadow: 0 7px 20px rgba(124,58,237,.25); }
-  .brand-name { font-size: 15px; font-weight: 700; letter-spacing: -.02em; }
-  .side-nav { display: grid; gap: 5px; }
-  .nav-item { display: flex; align-items: center; gap: 11px; width: 100%; min-height: 39px; padding: 0 10px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--color-text-muted); text-align: left; font-size: 12px; font-weight: 500; white-space: nowrap; }
-  .nav-item:hover { background: var(--color-surface); color: var(--color-text); }
-  .nav-item.active { border-color: rgba(139,92,246,.2); background: var(--color-accent-soft); color: var(--color-text); }
-  :global(.nav-item > svg) { flex: 0 0 auto; }
-  .nav-item span:not(.issue-count) { overflow: hidden; text-overflow: ellipsis; }
-  .issue-count { display: grid; place-items: center; min-width: 18px; height: 18px; margin-left: auto; border-radius: 50%; background: var(--color-warning-soft); color: var(--color-warning); font-size: 9px; }
-  .orphan-count { background: var(--color-accent-soft); color: var(--color-accent-hover); }
-  .add-tool { margin-top: 14px; border-color: rgba(139,92,246,.18); color: var(--color-accent-hover); }
-  .sidebar-bottom { display: grid; gap: 5px; margin-top: auto; }
-  .sidebar-foot { padding: 9px 10px 2px; color: var(--color-text-faint); font-size: 10px; }
-  .workspace { display: flex; min-width: 0; flex: 1; flex-direction: column; }
-  .topbar { z-index: 1; display: flex; height: var(--topbar-height); flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 15px; padding: 0 25px; border-bottom: 1px solid var(--color-border); background: rgba(15,17,23,.78); backdrop-filter: blur(8px); }
-  .topbar-context { display: flex; align-items: center; gap: 9px; color: var(--color-text-muted); font-size: 12px; font-weight: 500; }
-  .topbar-mark { display: grid; place-items: center; width: 25px; height: 25px; border: 1px solid var(--color-border); border-radius: 7px; color: var(--color-accent-hover); }
-  .topbar-actions { display: flex; align-items: center; gap: 9px; }
-  .search-trigger { display: flex; align-items: center; gap: 9px; width: clamp(180px, 26vw, 330px); min-height: 35px; padding: 0 10px; border: 1px solid var(--color-border); border-radius: 7px; background: var(--color-surface); color: var(--color-text-faint); text-align: left; font-size: 11px; }
-  .search-trigger span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  kbd { display: inline-flex; align-items: center; gap: 2px; padding: 3px 5px; border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text-faint); font-size: 9px; }
-  .help-trigger { width: 32px; height: 32px; border: 1px solid var(--color-border); border-radius: 7px; background: transparent; color: var(--color-text-muted); }
-  .button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 35px; padding: 0 11px; border: 1px solid var(--color-border); border-radius: 7px; font-size: 11px; font-weight: 600; white-space: nowrap; }
-  .button.primary { border-color: var(--color-accent); background: var(--color-accent); color: white; }
-  .button.secondary { background: var(--color-surface); color: var(--color-text); }
-  .button:hover:not(:disabled) { filter: brightness(1.08); }
-  .main-content { min-height: 0; flex: 1; overflow: auto; }
-  .loading-state, .error-state { display: grid; justify-items: center; gap: 10px; max-width: 500px; margin: 13vh auto 0; padding: 35px; color: var(--color-text-muted); text-align: center; }
-  .loading-state strong, .error-state h2 { color: var(--color-text); font-size: 17px; }
-  .loading-state > span:last-child, .error-state p { color: var(--color-text-faint); font-size: 12px; }
-  :global(.error-state > svg) { color: var(--color-danger); }
-  .spinner { width: 24px; height: 24px; border: 2px solid var(--color-border-strong); border-top-color: var(--color-accent-hover); border-radius: 50%; animation: spin .8s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
-  .toast-region { position: fixed; z-index: 70; right: 18px; bottom: 18px; display: grid; justify-items: end; gap: 8px; width: min(360px, calc(100vw - 36px)); pointer-events: none; }
-  .toast { width: fit-content; max-width: 100%; padding: 10px 13px; border: 1px solid var(--color-border-strong); border-radius: 9px; background: var(--color-surface-2); box-shadow: var(--shadow-md); color: var(--color-text); font-size: 11px; animation: toast-in .16s ease-out; }
-  .toast[data-kind='success'] { border-color: rgba(52,211,153,.35); }
-  .toast[data-kind='error'] { border-color: rgba(248,113,113,.4); color: #fecaca; }
-  @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
-  .sidebar { background: linear-gradient(180deg, rgba(139,92,246,.035), transparent 190px), var(--color-bg-elevated); }
-  .brand { margin-bottom: 28px; }
-  .brand-mark { box-shadow: var(--shadow-accent); }
-  .nav-item { position: relative; min-height: 42px; border-radius: var(--radius-md); font-size: 13px; }
-  .nav-item.active { box-shadow: inset 2px 0 var(--color-accent); }
-  .nav-item:focus-visible { outline-offset: 1px; }
-  .add-tool { min-height: 41px; margin-top: 18px; background: rgba(139,92,246,.07); }
-  .add-tool:hover { border-color: rgba(139,92,246,.38); background: var(--color-accent-soft); color: var(--color-accent-hover); }
-  .sidebar-bottom { gap: 4px; }
-  .topbar { height: 68px; padding: 0 clamp(18px, 3vw, 36px); }
-  .topbar-context { color: var(--color-text); font-size: 13px; }
-  .topbar-mark { width: 28px; height: 28px; background: var(--color-accent-soft); border-color: rgba(139,92,246,.2); }
-  .search-trigger { min-height: 38px; border-radius: 9px; background: rgba(23,26,34,.86); font-size: 12px; }
-  .search-trigger:hover, .help-trigger:hover { border-color: var(--color-border-strong); background: var(--color-surface-2); color: var(--color-text); }
-  .help-trigger { width: 36px; height: 36px; border-radius: 9px; }
-  .button { min-height: 38px; border-radius: 9px; font-size: 12px; }
-  .button.primary { box-shadow: 0 3px 12px rgba(139,92,246,.2); }
-  .button.primary:hover:not(:disabled) { background: var(--color-accent-strong); filter: none; }
-  .button.secondary:hover:not(:disabled) { border-color: var(--color-border-strong); background: var(--color-surface-2); }
-  .loading-state, .error-state { padding: 42px; border: 1px solid var(--color-border); border-radius: 18px; background: rgba(23,26,34,.72); }
-  .toast { padding: 11px 14px; border-radius: 11px; font-size: 12px; }
-  @media(max-width: 960px) {
-    .sidebar { width: var(--sidebar-width-collapsed); padding-right: 9px; padding-left: 9px; }
-    .brand { justify-content: center; padding: 0; }
-    .brand-name, .nav-item span:not(.issue-count), .sidebar-foot { display: none; }
-    .nav-item { justify-content: center; padding: 0; }
-    .issue-count { position: absolute; transform: translate(12px,-10px); margin: 0; }
-    .topbar { padding: 0 17px; }
+  .shell {
+    display: flex;
+    width: 100%;
+    height: 100vh;
+    overflow: hidden;
+    background: radial-gradient(1000px 450px at 80% -15%, rgba(139, 92, 246, 0.1), transparent 60%), var(--color-bg);
   }
-  @media(max-width: 620px) {
-    .topbar { height: 56px; padding: 0 10px; }
-    .topbar-context { min-width: 0; overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-    .topbar-mark, .help-trigger, .search-trigger span, .search-trigger kbd, .topbar-actions > .button { display: none; }
-    .search-trigger { justify-content: center; width: 38px; height: 36px; padding: 0; }
-    :global(.search-trigger svg) { display: block; }
-    .topbar-actions { gap: 6px; }
-    .loading-state, .error-state { margin: 8vh 16px 0; padding: 28px 20px; }
+
+  .sidebar {
+    z-index: 2;
+    display: flex;
+    width: var(--sidebar-width);
+    flex: 0 0 auto;
+    flex-direction: column;
+    padding: 16px 12px 12px;
+    border-right: 1px solid var(--color-border);
+    background: linear-gradient(180deg, rgba(139, 92, 246, 0.035), transparent 190px), var(--color-bg-elevated);
+    transition: width var(--transition-base);
+  }
+
+  .shell.collapsed .sidebar {
+    width: var(--sidebar-width-collapsed);
+    padding-right: 9px;
+    padding-left: 9px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 40px;
+    padding: 0 5px;
+    margin-bottom: 18px;
+    white-space: nowrap;
+  }
+
+  .brand-mark {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    flex: 0 0 auto;
+    border-radius: 9px;
+    background: linear-gradient(135deg, var(--color-accent-hover), var(--color-accent-strong));
+    color: white;
+    box-shadow: var(--shadow-accent);
+  }
+
+  .brand-name {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+
+  .sidebar-scroll {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    flex-direction: column;
+    gap: 18px;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+
+  .side-section {
+    display: grid;
+    gap: 2px;
+  }
+
+  .side-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-right: 4px;
+  }
+
+  .side-label {
+    padding: 0 10px 4px;
+    color: var(--color-text-muted);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .side-add-btn {
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    margin-bottom: 2px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--color-text-muted);
+  }
+
+  .side-add-btn:hover:not(:disabled) {
+    border-color: var(--color-border);
+    background: var(--color-surface);
+    color: var(--color-text);
+  }
+
+  .side-add-btn:disabled {
+    opacity: 0.45;
+  }
+
+  .nav-item {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 36px;
+    padding: 0 10px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--color-text-muted);
+    text-align: left;
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .nav-item:hover:not(:disabled) {
+    background: var(--color-surface);
+    color: var(--color-text);
+  }
+
+  .nav-item.active {
+    border-color: rgba(139, 92, 246, 0.22);
+    background: var(--color-accent-soft);
+    color: var(--color-text);
+    box-shadow: inset 2px 0 var(--color-accent);
+  }
+
+  .nav-item:focus-visible {
+    outline-offset: 1px;
+  }
+
+  :global(.nav-item > svg) {
+    flex: 0 0 auto;
+  }
+
+  .nav-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .nav-count {
+    margin-left: auto;
+    color: var(--color-text-muted);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .nav-item.active .nav-count {
+    color: var(--color-accent-hover);
+  }
+
+  .collection-dot {
+    width: 8px;
+    height: 8px;
+    margin: 0 4px;
+    flex: 0 0 auto;
+    border-radius: var(--radius-full);
+  }
+
+  .nav-empty-action {
+    margin: 2px 4px 0;
+    padding: 6px 8px;
+    border: 1px dashed var(--color-border);
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--color-text-muted);
+    text-align: left;
+    font-size: 12px;
+  }
+
+  .nav-empty-action:hover:not(:disabled) {
+    border-color: var(--color-border-strong);
+    color: var(--color-text);
+  }
+
+  .issue-count {
+    display: grid;
+    place-items: center;
+    min-width: 18px;
+    height: 18px;
+    margin-left: auto;
+    padding: 0 5px;
+    border-radius: var(--radius-full);
+    background: var(--color-warning-soft);
+    color: var(--color-warning);
+    font-size: 10px;
+    font-weight: 600;
+  }
+
+  .orphan-count {
+    background: var(--color-accent-soft);
+    color: var(--color-accent-hover);
+  }
+
+  .sidebar-bottom {
+    display: grid;
+    gap: 2px;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--color-border);
+  }
+
+  .shell.collapsed .brand {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .shell.collapsed .nav-item {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .shell.collapsed .issue-count {
+    position: absolute;
+    transform: translate(11px, -10px);
+    margin: 0;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    font-size: 9px;
+  }
+
+  .workspace {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    flex-direction: column;
+  }
+
+  .topbar {
+    z-index: 1;
+    display: flex;
+    height: var(--topbar-height);
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: space-between;
+    gap: 15px;
+    padding: 0 clamp(18px, 3vw, 36px);
+    border-bottom: 1px solid var(--color-border);
+    background: rgba(15, 17, 23, 0.78);
+    backdrop-filter: blur(8px);
+  }
+
+  .topbar-context {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 9px;
+    color: var(--color-text);
+    font-size: 13px;
+    font-weight: 500;
+  }
+
+  .topbar-mark {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    flex: 0 0 auto;
+    border: 1px solid rgba(139, 92, 246, 0.2);
+    border-radius: 7px;
+    background: var(--color-accent-soft);
+    color: var(--color-accent-hover);
+  }
+
+  .breadcrumb {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 6px;
+  }
+
+  :global(.breadcrumb > svg) {
+    flex: 0 0 auto;
+    color: var(--color-text-muted);
+  }
+
+  .breadcrumb-link {
+    padding: 3px 6px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--color-text-muted);
+    font-size: 13px;
+    font-weight: 500;
+  }
+
+  .breadcrumb-link:hover {
+    background: var(--color-surface);
+    color: var(--color-text);
+  }
+
+  .breadcrumb-current,
+  .context-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .topbar-actions {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 9px;
+  }
+
+  .search-trigger {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: clamp(180px, 26vw, 330px);
+    min-height: 38px;
+    padding: 0 11px;
+    border: 1px solid var(--color-border);
+    border-radius: 9px;
+    background: rgba(23, 26, 34, 0.86);
+    color: var(--color-text-muted);
+    text-align: left;
+    font-size: 12px;
+  }
+
+  .search-trigger:hover {
+    border-color: var(--color-border-strong);
+    background: var(--color-surface-2);
+    color: var(--color-text);
+  }
+
+  .search-trigger span {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  kbd {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px 5px;
+    border: 1px solid var(--color-border-strong);
+    border-radius: 4px;
+    color: var(--color-text-muted);
+    font-size: 10px;
+  }
+
+  .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    min-height: 38px;
+    padding: 0 13px;
+    border: 1px solid var(--color-border);
+    border-radius: 9px;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .button.primary {
+    border-color: var(--color-accent-strong);
+    background: var(--color-accent-strong);
+    color: #ffffff;
+    box-shadow: 0 3px 12px rgba(124, 58, 237, 0.28);
+  }
+
+  .button.primary:hover:not(:disabled) {
+    filter: brightness(1.1);
+  }
+
+  .button.secondary {
+    background: var(--color-surface);
+    color: var(--color-text);
+  }
+
+  .button.secondary:hover:not(:disabled) {
+    border-color: var(--color-border-strong);
+    background: var(--color-surface-2);
+  }
+
+  .main-content {
+    min-height: 0;
+    flex: 1;
+    overflow: auto;
+  }
+
+  .loading-state,
+  .error-state {
+    display: grid;
+    justify-items: center;
+    gap: 10px;
+    max-width: 500px;
+    margin: 13vh auto 0;
+    padding: 42px;
+    border: 1px solid var(--color-border);
+    border-radius: 18px;
+    background: rgba(23, 26, 34, 0.72);
+    color: var(--color-text-muted);
+    text-align: center;
+  }
+
+  .loading-state strong,
+  .error-state h2 {
+    color: var(--color-text);
+    font-size: 17px;
+  }
+
+  .loading-state > span:last-child,
+  .error-state p {
+    color: var(--color-text-muted);
+    font-size: 12px;
+  }
+
+  :global(.error-state > svg) {
+    color: var(--color-danger);
+  }
+
+  .spinner {
+    width: 24px;
+    height: 24px;
+    border: 2px solid var(--color-border-strong);
+    border-top-color: var(--color-accent-hover);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .toast-region {
+    position: fixed;
+    z-index: 70;
+    right: 18px;
+    bottom: 18px;
+    display: grid;
+    justify-items: end;
+    gap: 8px;
+    width: min(360px, calc(100vw - 36px));
+    pointer-events: none;
+  }
+
+  .toast {
+    width: fit-content;
+    max-width: 100%;
+    padding: 11px 14px;
+    border: 1px solid var(--color-border-strong);
+    border-radius: 11px;
+    background: var(--color-surface-2);
+    box-shadow: var(--shadow-md);
+    color: var(--color-text);
+    font-size: 12px;
+    animation: toast-in 0.16s ease-out;
+  }
+
+  .toast[data-kind='success'] {
+    border-color: rgba(52, 211, 153, 0.35);
+  }
+
+  .toast[data-kind='error'] {
+    border-color: rgba(248, 113, 113, 0.4);
+    color: #fecaca;
+  }
+
+  @keyframes toast-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @media (max-width: 960px) {
+    .sidebar {
+      width: var(--sidebar-width-collapsed);
+      padding-right: 9px;
+      padding-left: 9px;
+    }
+
+    .brand {
+      justify-content: center;
+      padding: 0;
+    }
+
+    .brand-name,
+    .side-label,
+    .side-label-row,
+    .nav-text,
+    .nav-count,
+    .nav-empty-action {
+      display: none;
+    }
+
+    .nav-item {
+      justify-content: center;
+      padding: 0;
+    }
+
+    .issue-count {
+      position: absolute;
+      transform: translate(11px, -10px);
+      margin: 0;
+    }
+
+    .topbar {
+      padding: 0 17px;
+    }
+  }
+
+  @media (max-width: 620px) {
+    .topbar {
+      height: 56px;
+      padding: 0 10px;
+    }
+
+    .topbar-context {
+      font-size: 12px;
+    }
+
+    .topbar-mark,
+    .search-trigger span,
+    .search-trigger kbd,
+    .topbar-actions > .button {
+      display: none;
+    }
+
+    .search-trigger {
+      justify-content: center;
+      width: 38px;
+      height: 36px;
+      padding: 0;
+    }
+
+    .topbar-actions {
+      gap: 6px;
+    }
+
+    .loading-state,
+    .error-state {
+      margin: 8vh 16px 0;
+      padding: 28px 20px;
+    }
   }
 </style>

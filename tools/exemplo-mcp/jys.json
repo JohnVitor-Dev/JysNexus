@@ -6,8 +6,7 @@
   "description": "Servidor MCP stdio mínimo em Python puro com ferramentas de eco e soma.",
   "version": "0.1.0",
   "status": "ready",
-  "category": "exemplos",
-  "tags": ["python", "mcp"],
+  "tags": ["python", "mcp", "exemplos"],
   "users": ["agent"],
   "notes": "Requer Python 3.11+.",
   "actions": {

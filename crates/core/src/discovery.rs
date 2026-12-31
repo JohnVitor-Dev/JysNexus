@@ -323,7 +323,14 @@ pub fn inspect_folder(path: &Path) -> Result<FolderInspection> {
         None
     };
 
-    let suggested_card = if let Some(card) = parsed_card {
+    let suggested_card = if let Some(mut card) = parsed_card {
+        if card.category.as_deref().is_some_and(|c| !c.trim().is_empty()) {
+            let merged = crate::model::merge_legacy_category_into_tags(
+                card.tags.as_deref(),
+                card.category.as_deref(),
+            );
+            card.tags = Some(merged);
+        }
         card
     } else {
         let doc_path = if has_readme {
@@ -670,5 +677,21 @@ mod tests {
         let doc = read_doc(&t).unwrap();
         assert_eq!(doc.source, DocSource::Readme);
         assert_eq!(doc.content, "Readme content");
+    }
+
+    #[test]
+    fn inspect_folder_mescla_category_legado_em_tags() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("jys.json"),
+            br#"{"id":"com-cat","name":"Com Cat","type":"cli","category":"exemplos","tags":["python"]}"#,
+        )
+        .unwrap();
+
+        let insp = inspect_folder(dir.path()).unwrap();
+        assert_eq!(
+            insp.suggested_card.tags,
+            Some(vec!["python".into(), "exemplos".into()])
+        );
     }
 }

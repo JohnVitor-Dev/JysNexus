@@ -769,11 +769,13 @@ fn compute_used_by(file: &OrganizationFile) -> BTreeMap<String, Vec<String>> {
 }
 
 fn merged_entry(file: &OrganizationFile, tool: &Tool) -> ToolOrganization {
+    let tool_tags =
+        crate::model::merge_legacy_category_into_tags(Some(&tool.tags), Some(&tool.category));
     match file.tools.get(&tool.id) {
         Some(existing) => {
             let mut entry = existing.clone();
-            if entry.tags.is_empty() && !tool.tags.is_empty() {
-                entry.tags = tool.tags.clone();
+            if entry.tags.is_empty() && !tool_tags.is_empty() {
+                entry.tags = tool_tags;
             }
             if entry.notes.is_empty() && !tool.notes.is_empty() {
                 entry.notes = tool.notes.clone();
@@ -782,7 +784,7 @@ fn merged_entry(file: &OrganizationFile, tool: &Tool) -> ToolOrganization {
         }
         None => ToolOrganization {
             status: tool.status,
-            tags: tool.tags.clone(),
+            tags: tool_tags,
             notes: tool.notes.clone(),
             ..ToolOrganization::default()
         },
@@ -1095,4 +1097,50 @@ pub fn build_shortcut_argv(template: &[String], tool_dir: &Path) -> Vec<String> 
 pub fn resolve_shortcut_command(tool_dir: &Path, template: &[String]) -> Result<ResolvedCommand> {
     let argv = build_shortcut_argv(template, tool_dir);
     paths::resolve_command(tool_dir, &argv, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ToolCard, ToolSource, ToolType};
+
+    #[test]
+    fn search_catalog_encontra_tag_migrada_de_category_legado() {
+        let workspace = tempfile::tempdir().unwrap();
+        let tool_dir = tempfile::tempdir().unwrap();
+        let card = ToolCard {
+            schema_version: Some(2),
+            id: "legado-busca".into(),
+            name: "Legado Busca".into(),
+            tool_type: ToolType::Cli,
+            description: None,
+            version: None,
+            status: Some(ToolStatus::Ready),
+            category: Some("automacao".into()),
+            tags: Some(vec!["python".into()]),
+            users: None,
+            link: None,
+            notes: None,
+            actions: None,
+        };
+        let tool = Tool::from_card(
+            card,
+            tool_dir.path().to_path_buf(),
+            ToolSource::Workspace,
+            true,
+            Vec::new(),
+        );
+
+        let view = organization_view(workspace.path(), &[tool.clone()]);
+        assert_eq!(
+            view.tools.get("legado-busca").unwrap().tags,
+            vec!["python", "automacao"]
+        );
+
+        let hits = search_catalog(workspace.path(), &[tool], "automacao", true);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].tool_id, "legado-busca");
+        assert_eq!(hits[0].origin, SearchOrigin::Tag);
+        assert_eq!(hits[0].field, "tag: automacao");
+    }
 }
