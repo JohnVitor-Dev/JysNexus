@@ -19,13 +19,17 @@ Este plano organiza a construção da primeira versão em fases com portões de 
 Fase 0  Pré-requisitos do ambiente                          [concluída]
 Fase 1  AGENTS.md, arquitetura, esquema, plano              [concluída e aprovada]
 Fase 2  Esqueleto do projeto + 4 ferramentas de exemplo    [concluída]
-Fase 3  T1–T6 (DAG abaixo)                                  [T1–T5 concluídas; T6 em verificação final]
+Fase 3  T1–T6 (DAG abaixo)                                  [T1–T6 concluídas]
+Fase 4  Organização do catálogo (O1–O5, abaixo)            [documentação em aprovação]
 ```
 
 > Status em 2026-12-31: T1, T2, T3 e T4 foram entregues por workers e integradas em `master`
 > após revisão; T5 (ponte Tauri) e T6 (QA/build) foram executadas pelo coordenador com modelo
 > DeepSeek Flash pago, por instrução do humano após o limite do modelo gratuito. Evidências em
 > [`docs/verificacao.md`](verificacao.md).
+>
+> Fase 4 (organização/catalogação) adicionada em 2026-12-31: arquitetura em `docs/arquitetura.md` §15
+> e plano abaixo. **A implementação só começa após aprovação humana desta documentação.**
 
 ### Fase 0 — Pré-requisitos (concluída)
 
@@ -216,6 +220,92 @@ T1, T2 e T4 são independentes porque:
 - **Critérios de aceite:** todos os checks verdes; build de bundle gerado; relatório de QA sem defeitos bloqueantes abertos ou com bloqueios explicitamente aceitos pelo humano.
 - **Evidência de entrega:** `docs/verificacao.md`, commit na branch e relatório de QA.
 
+## Fase 4 — Organização do catálogo (pós-v1)
+
+**Objetivo:** catalogar as ferramentas do usuário (status, coleções e tags, favoritos e recentes, página da ferramenta, relações, busca ampliada e atalhos externos). **Fora de escopo:** verificações, instalações, automações, alterações em `tools/`/`jys.json`/fingerprint/aprovações ou redesenho visual.
+
+**Regras de arquitetura (fonte: `docs/arquitetura.md` §15):**
+- Organização versionável em `<workspace>/.jysnexus/organization.json`, fora de `tools/`, fora do `.gitignore`; só recentes no SQLite (`recent_tools`, migração `user_version` 2).
+- Dados de ferramentas renomeadas/removidas nunca são apagados: aparecem como órfãos e podem ser religados ou excluídos só por ação explícita.
+- Lógica (parse, validação, CRUD, órfãos, relações, busca, atalhos) no core; ponte Tauri fina; UI mantém tokens/visual atual.
+- Sem novas dependências obrigatórias; usar crates já presentes no workspace quando possível (justificar qualquer exceção).
+
+**Ordem de implementação (instrução do humano):** começar por **status, coleções e página da ferramenta** (Onda A). Relações, favoritos/recentes, Ctrl+K ampliado e atalhos entram na Onda B.
+
+```text
+Onda A (primeira entrega): O1 (core) ──► O2 (ponte Tauri) ──► O3 (UI status/coleções/página/órfãos)
+Onda B (complemento):      O4 (UI favoritos/recentes/relações/busca/atalhos) ──► O5 (QA + build)
+```
+
+### O1 — Core: organização versionável, órfãos, recentes, busca e atalhos
+
+- **Caminhos permitidos:** `crates/core/src/organization.rs` (novo), `crates/core/src/{lib,model,state,error,watcher,paths}.rs` (ajustes mínimos), `crates/core/tests/organization_*.rs`, `crates/core/tests/state_*.rs` (migração v2). Sem tocar em `manifest.rs`/`discovery.rs` além do necessário para expor docs para busca; `jys.json` intocado.
+- **Escopo:**
+  1. `organization`: esquema tipado do §15.2, leitura/validação/escrita atômica de `.jysnexus/organization.json` (arquivo ausente = vazio; inválido/versão desconhecida/campos desconhecidos → `InvalidConfig` sem sobrescrita), saída estável ordenada; limites defensivos do §15.2.
+  2. Operações: status (padrão `development`; `archived` oculto por padrão na UI), coleções (CRUD, múltiplas por ferramenta), tags normalizadas, favorito, página (`purpose`, `howTo`, `examples`, `notes`, `pending` com ids estáveis), relações `uses` + inversa calculada (`usedBy`), com rejeição de autorelação/duplicatas e preservação de alvos órfãos.
+  3. Órfãos: detectar entradas sem ferramenta válida no snapshot, expor `OrganizationView` com órfãos e resumo; `relink_orphan(old, new)` (erro `OrganizationConflict` se destino já tiver dados, sem escrita), `delete_orphan(id)` explícito; nunca apagar automaticamente; ferramenta recriada com mesmo id religa sozinha.
+  4. Eventos/watcher: observar `.jysnexus/organization.json` (criar/alterar/remover, debounce 250 ms) e publicar `CoreEvent::OrganizationChanged { organization }`; mutações também emitem.
+  5. Recentes no SQLite: migração `user_version` 2 com `recent_tools(tool_id PRIMARY KEY, opened_at NOT NULL)`; `mark_tool_opened`, `get_recent_tools` (máx. 12, deduplicado, somente ferramentas válidas e não arquivadas); preservar migração v1.
+  6. Busca: `search_catalog(query, include_archived) -> Vec<SearchHit>` case/diacrítica-insensível sobre metadados, tags, página/pendências e `README.md`/`SKILL.md` (limite 512 KiB), com ranqueamento, origem (`metadata`/`tag`/`page`/`docs`), snippet, exclusão de arquivadas por padrão; leitura de docs em `spawn_blocking`.
+  7. Atalhos: helper puro para validar/substituir `{path}` em templates de argv (preferências `shortcut.editor.argv`/`shortcut.terminal.argv` como JSON array; sem shell; resolver `argv[0]` pelas regras do §5.1.1) — o spawn fica na ponte O2.
+  8. Novo erro `CoreError::OrganizationConflict` (`organization_conflict`).
+- **Critérios de aceite:** todos os casos de §15 e §13 (estratégia de testes) cobertos; regressão explícita de que gravar organização mantém `fingerprint` e aprovação existente; `cargo test -p jysnexus-core` e `cargo check --workspace` verdes.
+
+### O2 — Ponte Tauri: comandos de organização, eventos e atalhos externos
+
+- **Caminhos permitidos:** `src-tauri/**`, `app/src/lib/api.ts` (extensão do contrato; tipos existentes preservados), `app/src/lib/mock.ts`/`bindings.ts` se necessário para o contrato.
+- **Escopo:**
+  1. Comandos do §15.8: `get_organization`, `update_tool_meta`, `update_tool_page`, `set_tool_relations`, `create_collection`, `update_collection`, `delete_collection`, `relink_orphan`, `delete_orphan`, `get_recent_tools`, `mark_tool_opened`, `search_catalog`, `open_tool_folder`, `open_tool_editor`, `open_tool_terminal`; todos async/finos, I/O em `spawn_blocking`, erros `CoreError`.
+  2. Encaminhar `CoreEvent::OrganizationChanged` para `organization://changed` (payload `OrganizationView`), junto aos eventos existentes.
+  3. Atalhos: abrir pasta via API Rust do opener (sem shell, id validado no snapshot); editor/terminal leem preferências, resolvem argv no core e fazem spawn direto destacado com `cwd` = pasta da ferramenta; sem preferência → `InvalidConfig`; nenhum capability novo além do necessário (se necessário, restringir ao mínimo).
+  4. Testes de serialização camelCase e de lógica pura (validação de id, montagem de argv/ambiente), sem abrir janela.
+- **Critérios de aceite:** `cargo check --workspace`, `cargo test --workspace` verdes; contrato `api.ts`/mock refletindo os novos comandos.
+
+### O3 — UI Onda A: status, coleções, tags, página da ferramenta e órfãos
+
+- **Depende de:** O1, O2.
+- **Caminhos permitidos:** `app/**` (exceto `app/package.json`/`vite.config.ts` sem autorização), `app/src/**`, `app/tests/**`.
+- **Escopo:**
+  1. Catálogo: badge de status e filtro de status; `archived` oculto por padrão com toggle "Mostrar arquivadas"; filtro por coleção e por tag (combinando em AND com tipo/usuário/categoria); chips de tags/coleções nos cards; CRUD de coleções em diálogo próprio.
+  2. Página da ferramenta: nova aba **Organização** (Documentação permanece separada) com status, coleções, tags, "Para que serve", "Como usar", "Exemplos", "Anotações" e "Pendências" (checkboxes + adicionar/remover), com edição explícita Salvar/Cancelar, Markdown sanitizado na leitura e salvamento via API; erro de arquivo inválido exibido sem quebrar a tela.
+  3. Órfãos: visão "Órfãos" (sidebar quando houver) listando entradas sem ferramenta válida com resumo, ação "Religar a…" (tratando conflito com mensagem clara) e "Excluir dados" com confirmação explícita; nunca exclusão automática.
+  4. Mocks e testes Vitest cobrindo status/arquivadas/filtros, edição de página/pendências, coleções, órfãos; teclado e acessibilidade; manter tokens/visual atual. `npm run check`, `npm run test`, `npm run build` verdes.
+- **Fora de escopo desta onda:** favoritos/recentes, relações editáveis, busca ampliada e atalhos (vêm em O4), embora os tipos do contrato já possam existir.
+
+### O4 — UI Onda B: favoritos/recentes, relações, Ctrl+K ampliado e atalhos
+
+- **Depende de:** O3.
+- **Caminhos permitidos:** `app/**` (mesmas restrições de O3), `app/tests/**`.
+- **Escopo:**
+  1. Tela inicial: seções **Favoritos** e **Recentes** acima do catálogo (quando houver itens), toggle de favorito no card e no detalhe; registrar `mark_tool_opened` ao abrir detalhe; respeitar arquivadas ocultas e recarga por eventos.
+  2. Aba Organização: seção de relações "Usa" (adicionar/remover com seletor de ferramentas, sem duplicar/autorelação) e "Usada por" (calculada, somente leitura), marcando alvos órfãos.
+  3. Ctrl+K: busca assíncrona via `search_catalog` (debounce), mostrando origem (`tag`, `página`, `documentação`, etc.) e snippet; opção "incluir arquivadas"; query vazia mantém ações/recentes; navegação por teclado atual preservada.
+  4. Atalhos: botões **Abrir pasta**, **Abrir no editor**, **Abrir terminal** no cabeçalho do detalhe, com erro amigável quando editor/terminal não configurados; diálogo **Preferências** para editar `shortcut.editor.argv` e `shortcut.terminal.argv` (validação de JSON array e aviso de que não há shell/detecção automática).
+  5. Mocks e testes Vitest para favoritos/recentes, relações nos dois sentidos, busca em tags/anotações/documentação com origem, atalhos e preferências. Checks verdes.
+- **Critérios de aceite:** todos os requisitos 1–7 da fase atendidos; `npm run check`, `npm run test`, `npm run build` verdes.
+
+### O5 — QA final da organização e documentação
+
+- **Depende de:** O4.
+- **Caminhos permitidos:** testes em `crates/core/tests/**`, `src-tauri/tests/**`, `app/tests/**`, `docs/verificacao.md`, `docs/arquitetura.md`/`docs/plano-de-tarefas.md` (status).
+- **Escopo:** rodar `cargo check --workspace`, `cargo test --workspace`, `npm run check`, `npm run test`, `npm run build` e `npm run tauri build`; smoke manual do fluxo (status/arquivadas, coleções/tags, página, órfãos, favoritos/recentes, relações, Ctrl+K com tags/notas/docs, atalhos com e sem preferência); confirmar que gravar organização não muda fingerprint nem pede aprovação; registrar evidências e riscos em `docs/verificacao.md`.
+- **Critérios de aceite:** checks verdes, bundle gerado, evidências registradas; nenhuma verificação/instalação/automação adicionada.
+
+## Matriz de rastreabilidade da organização
+
+| Requisito da fase | Onde é atendido |
+| --- | --- |
+| 1. Status (ideia, em desenvolvimento, pronta, arquivada; arquivadas ocultas) | O1 + O2 + O3 |
+| 2. Coleções e tags (várias por ferramenta) | O1 + O2 + O3 |
+| 3. Favoritos e recentes no topo da tela inicial | O1 (recentes SQLite, favorito no arquivo) + O2 + O4 |
+| 4. Página da ferramenta (para que serve, como usar, exemplos, anotações, pendências) | O1 + O2 + O3 |
+| 5. Relações "usa"/"usada por" | O1 + O2 + O4 |
+| 6. Ctrl+K sobre documentação, tags e anotações | O1 + O2 + O4 |
+| 7. Atalhos para pasta, editor e terminal | O1 (resolução) + O2 (spawn) + O4 (UI) |
+| Organização versionável fora de `tools/`, sem afetar fingerprint/aprovação | O1 + §15.1; teste de regressão em O1 |
+| Renomeada/removida vira órfão religável, sem apagar dados | O1 + O2 + O3 |
+| Lógica no core e visual atual preservado | O1/O2 + O3/O4 |
+
 ## Matriz de rastreabilidade (requisito → tarefas)
 
 | Requisito da v1 | Onde é atendido |
@@ -247,7 +337,6 @@ T1, T2 e T4 são independentes porque:
 
 ## Próximo passo imediato
 
-1. Aprovação humana desta Fase 1.
-2. Coordenador cria o esqueleto e as 4 ferramentas de exemplo (Fase 2), verifica e commita.
-3. Aprovação humana da Fase 2.
-4. Coordenador inicia T1, T2 e T4 em worktrees separados (modelos definidos acima) e encerra o turno para aguardar as entregas.
+1. Aprovação humana da documentação da Fase 4 (`docs/arquitetura.md` §15 e seção "Fase 4" deste plano).
+2. Após a aprovação, começar pela Onda A: O1 (core) → O2 (ponte Tauri) → O3 (UI de status, coleções/tags, página da ferramenta e órfãos), seguindo depois O4 (favoritos/recentes, relações, Ctrl+K, atalhos) e O5 (QA/build).
+3. A Fase 1–3 (v1) está concluída e verificada em `docs/verificacao.md`.

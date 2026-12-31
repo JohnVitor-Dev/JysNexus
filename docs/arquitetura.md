@@ -52,6 +52,7 @@ Responsabilidades e módulos previstos:
 | `execution` | Gerenciamento de processos assíncronos, captura de stdout/stderr, ring buffer, persistência em lote, parada de árvore de processos, eventos. |
 | `integrations` | Adaptadores OpenCode e GitHub Copilot para MCP e skills, merge seguro, conflitos, ativação/desativação. |
 | `scaffold` | Criação de ferramenta a partir de templates embutidos, sem sobrescrever pastas. |
+| `organization` | Organização versionável do catálogo (status, coleções, tags, favoritos, página, relações, órfãos) e busca ampliada. Ver §15. |
 | `paths` | Resolução de workspace, `tools/`, data dir e validação de caminhos relativos. |
 
 O core expõe uma fachada (`JysNexus`/`Core`) que compõe esses módulos e recebe uma configuração explícita:
@@ -120,11 +121,12 @@ O core recebe paths prontos. A casca Tauri resolve `workspace_dir` nesta ordem:
 `data_dir` é o diretório de dados do app (Tauri `app_data_dir`, ex.: `%APPDATA%/com.jysnexus.app` no Windows, `~/.local/share/com.jysnexus.app` no Linux). Arquivos:
 
 ```text
-<data_dir>/jysnexus.db        SQLite (preferências, aprovações, histórico, logs, ledger)
+<data_dir>/jysnexus.db        SQLite (preferências, aprovações, histórico, logs, ledger, recentes)
 <data_dir>/workspace/tools/   apenas fallback de build instalado sem workspace
+<workspace>/.jysnexus/organization.json   organização versionável do catálogo (§15)
 ```
 
-O workspace é a raiz do projeto JysNexus: contém `tools/` e recebe os artefatos locais de integração (`.opencode/`, `.mcp.json`, `.github/skills/`), todos ignorados pelo git.
+O workspace é a raiz do projeto JysNexus: contém `tools/` e recebe os artefatos locais de integração (`.opencode/`, `.mcp.json`, `.github/skills/`), todos ignorados pelo git. A exceção é `.jysnexus/organization.json`, que é curadoria do usuário, deve ser versionável e **não** entra no `.gitignore`; recentes ficam apenas no SQLite.
 
 ## 4. Descoberta, validação e atualização
 
@@ -227,20 +229,21 @@ Tabela `tool_approvals(tool_id, fingerprint, approved_at, PRIMARY KEY(tool_id, f
 
 ### 6.2 Catálogo (tela inicial)
 
-- Grid de cards de ferramentas válidas: nome, descrição (2 linhas), versão, categoria, badges de interface (App/CLI/MCP/Skill), indicadores de usuário (Humano/Agente), ponto de aviso se houver warning.
-- Filtros: tipo (Todos, App, CLI, MCP, Skill; ferramenta com múltiplas interfaces aparece em cada tipo) e usuário (Todos, Humano, Agente; corresponde a `users`). Filtros combinam com AND. Categoria é um select opcional adicional (útil quando o catálogo crescer). Contadores e estado vazio explicativo.
-- A lista de problemas fica separada na visão "Problemas", nunca misturada aos cards executáveis.
+- Grid de cards de ferramentas válidas: nome, descrição (2 linhas), versão, categoria, badges de interface (App/CLI/MCP/Skill), indicadores de usuário (Humano/Agente), ponto de aviso se houver warning; na fase de organização também status, tags, coleções e favorito (§15).
+- Topo da tela inicial: seções **Favoritos** e **Recentes** (quando houver itens), antes do catálogo completo (§15.3).
+- Filtros: tipo (Todos, App, CLI, MCP, Skill; ferramenta com múltiplas interfaces aparece em cada tipo), usuário (Todos, Humano, Agente; corresponde a `users`), status, coleção e tag. Filtros combinam com AND. Categoria é um select opcional adicional. Ferramentas com status `archived` ficam ocultas por padrão, com opção "Mostrar arquivadas". Contadores e estado vazio explicativo.
+- A lista de problemas fica separada na visão "Problemas", nunca misturada aos cards executáveis. Entradas de organização sem ferramenta válida aparecem na visão "Órfãos" (§15.4).
 
 ### 6.3 Busca (Ctrl+K)
 
 - `Ctrl+K` (e `Cmd+K` no macOS, por simetria) abre um command palette com campo de busca focado; `Esc` fecha; `↑/↓` navegam; `Enter` abre a ferramenta; `Tab` prende o foco no modal.
-- Busca ranqueada e case-insensitive/diacrítica-insensível sobre id, nome, descrição, categoria e interfaces; destaca correspondência; busca em todas as ferramentas válidas, independentemente dos filtros atuais.
+- Busca ranqueada e case-insensitive/diacrítica-insensível sobre id, nome, descrição, categoria e interfaces; na fase de organização busca também tags, campos da página da ferramenta (para que serve, como usar, exemplos, anotações, pendências) e documentação (README/SKILL), executada no core (§15.6). Destaca correspondência e indica a origem; busca em todas as ferramentas válidas não arquivadas, independentemente dos filtros atuais.
 - Também acessível por botão na topbar; `Ctrl+K` funciona de qualquer tela, inclusive dentro do detalhe.
 
 ### 6.4 Detalhes da ferramenta
 
-- Cabeçalho: voltar, nome, id, versão, categoria, badges de usuário/interface, permissões e requisitos; ações contextuais.
-- Abas (somente as aplicáveis): **Documentação** (README/SKILL renderizado e sanitizado; links externos abrem no navegador do sistema), **Tela** (interface `app` em iframe sandbox; ver §7), **Executar** (formulário de argumentos CLI quando houver, botões Executar/Parar, status, console de logs com auto-scroll, limpar visualização e copiar), **Agentes** (toggles de MCP/skill por agente, status, conflitos e explicação do que será escrito).
+- Cabeçalho: voltar, nome, id, versão, categoria, badges de usuário/interface, status e favorito, permissões e requisitos; ações contextuais, incluindo atalhos **Abrir pasta**, **Abrir no editor** e **Abrir terminal** (§15.7).
+- Abas (somente as aplicáveis): **Documentação** (README/SKILL renderizado e sanitizado; links externos abrem no navegador do sistema), **Organização** (página da ferramenta: para que serve, como usar, exemplos, anotações, pendências, status, coleções, tags, relações "usa"/"usada por"; §15.4), **Tela** (interface `app` em iframe sandbox; ver §7), **Executar** (formulário de argumentos CLI quando houver, botões Executar/Parar, status, console de logs com auto-scroll, limpar visualização e copiar), **Agentes** (toggles de MCP/skill por agente, status, conflitos e explicação do que será escrito).
 - Executar: se falta aprovação, abre diálogo com comando/cwd/permissões; se falta comando para o SO ou há warning impeditivo, o botão explica o motivo em vez de falhar silenciosamente.
 - Console: linha de comando exibida no topo, streams diferenciados por cor/prefixo acessível (não só cor), `role="log"` com `aria-live="polite"` limitado, botão "Ir para o fim" quando o usuário rola para cima. Ao reabrir a ferramenta, carrega logs da última execução via `get_run_logs`.
 - Teclado: foco visível em tudo, `Esc` fecha modais, setas navegam em abas/listas, `Enter`/`Espaço` acionam. Atalhos: `Ctrl+K` busca, `?` abre ajuda de atalhos, `g` depois `h` vai para o catálogo (fora de campos de texto).
@@ -323,6 +326,7 @@ Tabelas previstas:
 - `runs(id TEXT PRIMARY KEY, tool_id TEXT NOT NULL, tool_version TEXT NOT NULL, argv_json TEXT NOT NULL, cwd TEXT NOT NULL, status TEXT NOT NULL, exit_code INTEGER, started_at TEXT NOT NULL, ended_at TEXT)` com índice por `started_at`.
 - `run_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, seq INTEGER NOT NULL, stream TEXT NOT NULL, text TEXT NOT NULL, ts TEXT NOT NULL)` com índice `(run_id, seq)`.
 - `integrations(...)` conforme §8.2.
+- `recent_tools(tool_id TEXT PRIMARY KEY, opened_at TEXT NOT NULL)` (migração `user_version` 2) — apenas os recentes de uso ficam no SQLite; a demais organização fica no arquivo versionável (§15.3).
 
 Nada de segredos no banco. Logs podem conter dados sensíveis impressos pela ferramenta; ficam apenas no banco local e não são commitados. Prune remove execuções antigas e seus logs.
 
@@ -359,8 +363,8 @@ Watcher detecta alteração → debounce → `scan` → snapshot comparado → `
 
 ## 13. Estratégia de testes
 
-- **Core (Rust):** testes unitários/integração por módulo, em diretórios temporários (`tempfile`), sem Tauri/rede. Inclui: validação de manifesto (feliz + cada regra de erro, incluindo `cli` sem `run` e `mcp` sem comando efetivo), descoberta com pastas válidas/inválidas/duplicadas, watcher com criação/alteração/remoção real, resolução de `argv[0]` (nome simples via `PATH`, relativo ao `cwd` no Windows com `.exe`/`.com` e no Linux com bit `x`, absoluto, escapes e arquivos não executáveis), execução com stdout/stderr/exit/stop de árvore, aprovação e invalidação por hash, migrações e retenção SQLite, merge JSONC preservando comentários/chaves, conflito e desativação segura, link/junction de skills, templates válidos e scaffold sem sobrescrita.
-- **Frontend:** Vitest + Testing Library para busca/filtros, navegação por teclado do palette e filtros, montagem de argumentos, renderização de estados (vazio, erro, execução, aprovação) com API mockada; `svelte-check` e build de produção.
+- **Core (Rust):** testes unitários/integração por módulo, em diretórios temporários (`tempfile`), sem Tauri/rede. Inclui: validação de manifesto (feliz + cada regra de erro, incluindo `cli` sem `run` e `mcp` sem comando efetivo), descoberta com pastas válidas/inválidas/duplicadas, watcher com criação/alteração/remoção real, resolução de `argv[0]` (nome simples via `PATH`, relativo ao `cwd` no Windows com `.exe`/`.com` e no Linux com bit `x`, absoluto, escapes e arquivos não executáveis), execução com stdout/stderr/exit/stop de árvore, aprovação e invalidação por hash, migrações e retenção SQLite, merge JSONC preservando comentários/chaves, conflito e desativação segura, link/junction de skills, templates válidos e scaffold sem sobrescrita. Para organização (§15): leitura/escrita atômica e saída estável, arquivo ausente/inválido/versão desconhecida sem sobrescrita, CRUD de status/coleções/tags/favoritos/página/pendências, normalização de tags, relações e inversas/autorelação/duplicatas/ciclos, detecção e religação de órfãos (incluindo conflito e exclusão explícita), migração v2 e retenção de recentes, busca em metadados/tags/página/documentação com acentos e ranqueamento, watcher do arquivo, resolução de atalhos sem shell, e regressão garantindo que gravar organização não muda `fingerprint` nem invalida aprovação.
+- **Frontend:** Vitest + Testing Library para busca/filtros, navegação por teclado do palette e filtros, montagem de argumentos, renderização de estados (vazio, erro, execução, aprovação) com API mockada; para organização: status/arquivadas ocultas, filtros de coleção/tag/status, favoritos/recentes no topo, edição da página e pendências, relações nos dois sentidos, busca em tags/anotações/documentação com origem, órfãos (religar/excluir), atalhos externos e erro de preferência não configurada; `svelte-check` e build de produção.
 - **Integração:** `cargo check --workspace`, `npm run build`, `npm run tauri dev` com smoke manual roteirizado; `npm run tauri build` nos marcos. Verificação nativa Linux fica documentada como pendente neste host Windows.
 
 ## 14. Decisões e limites da v1
@@ -372,3 +376,114 @@ Watcher detecta alteração → debounce → `scan` → snapshot comparado → `
 - Integrações no escopo do workspace, sem alterar configs globais do usuário; sem cópia de skills (apenas link/junction).
 - Aprovação por hash de manifesto, não "para sempre": qualquer alteração relevante no manifesto renova o consentimento.
 - Sem verificação nativa de Linux neste host; código Linux implementado e revisto, build Linux a validar em ambiente próprio.
+- Organização do catálogo (§15) é curadoria local e versionável: não altera `tools/` nem manifestos, não executa verificações, instalações ou automações, e não invalida aprovações. Atalhos de pasta/editor/terminal usam comandos configurados pelo usuário, sem shell e sem detecção/instalação automática; quando não configurados, retornam erro explicativo.
+
+## 15. Organização do catálogo (fase de organização)
+
+Fase pós-v1 focada em catalogar as ferramentas. Não altera manifestos em `tools/`, não muda o `fingerprint`, não pede novas aprovações e não adiciona verificações, instalações ou automações.
+
+### 15.1 Armazenamento e princípios
+
+- Toda a organização fica em `<workspace>/.jysnexus/organization.json`, arquivo JSON UTF-8 **versionável** (pode ser commitado), fora de `tools/`. O `.gitignore` não ignora `.jysnexus/`.
+- **Única exceção:** os recentes ficam no SQLite local (`recent_tools`, §10), pois são estado de uso da máquina, não curadoria.
+- `jys.json` nunca é editado por essa fase; `fingerprint` e aprovações permanecem intactos (teste de regressão obrigatório: gravar organização → mesmo fingerprint → aprovação anterior continua válida).
+- Arquivo ausente = organização vazia (todas as ferramentas com status padrão). Arquivo inválido (JSON, schema, campos desconhecidos ou `schemaVersion` desconhecido) retorna `InvalidConfig`, **nunca é sobrescrito**, não impede catálogo/execução e é mostrado como erro na UI.
+- Escrita atômica (temporário no mesmo diretório + rename) e saída estável (chaves em ordem fixa, ferramentas ordenadas por id, indentação de 2 espaços) para diffs limpos no git.
+- A lógica (parse, validação, normalização, CRUD, órfãos, relações, busca, resolução de atalhos) mora no core, módulo `organization` (e `search`/`shortcuts` se necessário). A ponte Tauri e a UI só chamam comandos.
+- O watcher do core observa `.jysnexus/organization.json` (criação, alteração e remoção, debounce de 250 ms) e publica `CoreEvent::OrganizationChanged { organization }`; a ponte emite `organization://changed`. Edições externas no arquivo aparecem na UI sem reiniciar.
+
+### 15.2 Esquema de `.jysnexus/organization.json`
+
+```json
+{
+  "schemaVersion": 1,
+  "collections": [
+    {
+      "id": "automacoes",
+      "name": "Automações",
+      "description": "Ferramentas de fluxo de trabalho",
+      "color": "#8b5cf6"
+    }
+  ],
+  "tools": {
+    "exemplo-cli": {
+      "status": "development",
+      "favorite": false,
+      "collections": ["automacoes"],
+      "tags": ["python", "cli"],
+      "purpose": "Gerar saudações no terminal.",
+      "howTo": "Informe `--nome`; use `--maiusculas` para caixa alta.",
+      "examples": "```\npython main.py --nome Ana\n```",
+      "notes": "Depende apenas da biblioteca padrão.",
+      "pending": [
+        { "id": "a1b2c3", "text": "Adicionar saída JSON", "done": false }
+      ],
+      "uses": ["exemplo-mcp"]
+    }
+  }
+}
+```
+
+- `schemaVersion`: deve ser `1`; versão diferente gera `InvalidConfig` sem escrita.
+- `status`: `idea`, `development`, `ready` ou `archived` (rótulos pt-BR: Ideia, Em desenvolvimento, Pronta, Arquivada). Padrão para ferramenta sem entrada: `development`.
+- `favorite`: booleano, padrão `false` (fica no arquivo versionável, não no SQLite).
+- `collections`: ids de coleções; uma ferramenta pode estar em várias. `collections` na raiz define `id` (kebab-case validado por `is_valid_tool_id`, único), `name` (obrigatório, até 80 caracteres), `description` e `color` (`#rrggbb`) opcionais. Excluir uma coleção remove a referência das ferramentas explicitamente.
+- `tags`: lista livre por ferramenta, normalizada (trim, sem vazios, únicas sem diferenciar maiúsculas/minúsculas preservando a primeira grafia, até 32 caracteres cada, limite de 32 tags por ferramenta). Não há tabela global de tags; sugestões vêm das tags existentes.
+- `purpose`, `howTo`, `examples`, `notes`: Markdown em texto (cada campo até 64 KiB), renderizado sanitizado na UI. `pending`: até 500 itens `{ id (estável), text, done }`.
+- `uses`: ids de ferramentas que esta ferramenta usa (relação manual; não vem do manifesto). A inversa "usada por" é calculada pelo core. Autorelação é rejeitada; duplicatas são removidas; ciclos são permitidos; alvo inexistente é preservado e exibido como órfão.
+- Campos desconhecidos são rejeitados na leitura (proteção contra perda de dados na reescrita). Limite defensivo do arquivo: 4 MiB.
+
+### 15.3 Status, coleções, tags, favoritos e recentes
+
+- Status `archived` oculta a ferramenta por padrão do catálogo, favoritos, recentes e resultados do Ctrl+K. O filtro "Mostrar arquivadas" no catálogo as exibe; abrir o detalhe diretamente continua possível. Arquivar não remove dados, integrações nem aprovação.
+- Filtros do catálogo ganham status, coleção e tag, combinando por AND com os filtros existentes; cards mostram status, tags/coleções e estrela de favorito.
+- Coleções têm CRUD próprio (criar, renomear, editar descrição/cor, excluir) na UI; tags são editadas por ferramenta.
+- Tela inicial mostra **Favoritos** e depois **Recentes** acima do catálogo, quando houver itens. Favoritar é um toggle no card e no cabeçalho do detalhe.
+- Recentes: tabela SQLite `recent_tools(tool_id PRIMARY KEY, opened_at)` (migração `user_version` 2). O core grava `mark_tool_opened(tool_id)` quando o detalhe é aberto, mantém no máximo 12 entradas (mais recentes primeiro, deduplicadas) e devolve apenas ferramentas ainda válidas e não arquivadas. Nunca afeta aprovações nem fingerprint.
+
+### 15.4 Página da ferramenta e órfãos
+
+- Nova aba **Organização** no detalhe (separada de **Documentação**, que continua sendo o README/SKILL somente leitura):
+  - status, favorito, coleções e tags editáveis;
+  - campos **Para que serve**, **Como usar**, **Exemplos**, **Anotações** renderizados como Markdown sanitizado e **Pendências** como lista com checkbox (marcar/desmarcar/adicionar/remover), com modo de edição explícito (Salvar/Cancelar);
+  - seção de relações: "Usa" (editável) e "Usada por" (calculada, somente leitura), com seletor de ferramentas do catálogo; alvos órfãos são sinalizados.
+- **Órfãos:** toda entrada em `tools.<id>` cujo id não corresponde a uma ferramenta válida do snapshot atual é um órfão (ferramenta renomeada, removida ou temporariamente inválida). Os dados nunca são apagados automaticamente; ficam visíveis na visão **Órfãos** (sidebar quando houver órfãos), com resumo do que está guardado (status, tags, coleções, página).
+  - **Religar a…** (`relink_orphan(old_id, new_id)`): move a entrada para `new_id` quando o destino não tem entrada de organização; se o destino já tiver dados, retorna `OrganizationConflict` sem alterar nada. Se a ferramenta voltar com o mesmo id, a entrada religa sozinha.
+  - **Excluir dados do órfão** (`delete_orphan(id)`): apenas por ação explícita e confirmada do usuário; remove somente a entrada de organização (nunca toca em `tools/`).
+  - Entradas de órfãos não são editáveis na página até serem religadas; relações e coleções que apontam para eles permanecem preservadas.
+
+### 15.5 Relações "usa" / "usada por"
+
+- Definidas manualmente pelo usuário na aba Organização; armazenadas apenas como `uses` na origem. O core calcula e devolve "usada por" para a UI.
+- Podem ligar qualquer ferramenta do catálogo (skills, MCPs, apps, CLIs), sem validação de interface; a UI agrupa/sugere por interface. Sem autorelação, sem duplicatas, ciclos permitidos. Relações cujo alvo sumiu aparecem marcadas como órfãs e são preservadas para religação.
+
+### 15.6 Busca ampliada (Ctrl+K)
+
+- `search_catalog(query, include_archived) -> Vec<SearchHit>` no core, executada fora da thread da UI (leitura de documentação em `spawn_blocking`), com debounce na UI.
+- Campos pesquisados, case-insensitive e diacrítica-insensível: metadados (id, nome, descrição, categoria, interfaces), tags, campos da página (para que serve, como usar, exemplos, anotações, pendências) e documentação `README.md`/`SKILL.md` (limite de 512 KiB por documento, mesmo loader de `discovery`).
+- Ranqueamento: id/nome exatos ou prefixo e tags acima de metadados, acima da página, acima de ocorrências apenas na documentação. Cada `SearchHit` traz `tool_id`, pontuação, origem predominante (`metadata`, `tag`, `page`, `docs`) e trecho/snippet curto com o termo encontrado.
+- Ferramentas arquivadas ficam fora por padrão; `include_archived` (opção no palette) as inclui. Query vazia mantém o comportamento atual (ações e recentes). Ferramentas sem organização continuam sendo encontradas normalmente.
+
+### 15.7 Atalhos para pasta, editor e terminal
+
+- Ações no cabeçalho do detalhe: **Abrir pasta**, **Abrir no editor**, **Abrir terminal**.
+- **Abrir pasta:** abre a pasta `tools/<id>` no gerenciador de arquivos do SO pela API Rust do plugin opener (sem shell), validando o id no snapshot do core.
+- **Editor e terminal:** preferências no SQLite `shortcut.editor.argv` e `shortcut.terminal.argv`, cada uma um JSON array de tokens (ex.: `["code", "{path}"]`, `["wt", "-d", "{path}"]`). O placeholder `{path}` é substituído pela pasta absoluta da ferramenta; se ausente, a pasta é acrescentada como último argumento. Execução direta (sem shell), `cwd` = pasta da ferramenta, processo destacado; `argv[0]` resolvido pelas mesmas regras do §5.1.1 (nome simples via PATH, relativo ao `cwd`, absoluto; no Windows apenas `.exe`/`.com`). Sem preferência configurada, o comando retorna `InvalidConfig` com mensagem clara e a UI explica como configurar; nenhuma detecção, verificação ou instalação automática é feita. Um diálogo de **Preferências** (atalhos) na UI edita esses dois valores.
+- Atalhos externos não executam a ferramenta, não exigem aprovação e não alteram o manifesto nem o `fingerprint`.
+
+### 15.8 Contrato core/ponte/UI e eventos
+
+Comandos Tauri (mapeados em `app/src/lib/api.ts`; tipos camelCase):
+
+- `get_organization() -> OrganizationView` — organização atual + órfãos calculados + issues de leitura, se houver.
+- `update_tool_meta(tool_id, patch)` — `status?`, `favorite?`, `collections?`, `tags?`; devolve `OrganizationView`.
+- `update_tool_page(tool_id, page)` — `purpose`, `howTo`, `examples`, `notes`, `pending`; devolve `OrganizationView`.
+- `set_tool_relations(tool_id, uses)` — lista completa de `uses`; devolve `OrganizationView`.
+- `create_collection(input)`, `update_collection(id, input)`, `delete_collection(id)` — devolvem `OrganizationView`.
+- `relink_orphan(old_id, new_id)`, `delete_orphan(id)` — devolvem `OrganizationView`.
+- `get_recent_tools() -> Vec<RecentTool>`, `mark_tool_opened(tool_id)` — recentes no SQLite.
+- `search_catalog(query, include_archived) -> Vec<SearchHit>`.
+- `open_tool_folder(tool_id)`, `open_tool_editor(tool_id)`, `open_tool_terminal(tool_id)`.
+- Erros novos: `OrganizationConflict` (`organization_conflict`) para religação sobre destino com dados; demais usam `InvalidArgs`, `ToolNotFound`, `InvalidConfig`, `AlreadyExists`, `ProgramNotFound` etc.
+
+Evento `organization://changed` (payload `OrganizationView`) emitido após cada mutação e quando o arquivo muda externamente. Todas as operações de arquivo/banco rodam em `spawn_blocking`/comandos async; a UI nunca bloqueia.
