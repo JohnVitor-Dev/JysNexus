@@ -1,20 +1,19 @@
 //! Comandos Tauri finos que expõem o contrato de `app/src/lib/api.ts`.
 
-use crate::paths::AppPaths;
-use crate::protocol::{app_url, Platform};
 use crate::state::AppState;
 use jysnexus_core::error::CoreError;
 use jysnexus_core::model::{
-    ActivationStatus, Agent, IntegrationKind, RecentTool, RunLogEntry, RunRecord, RunRequest,
-    ScaffoldResult, ScaffoldSpec, StartRunOutcome, ToolDoc, ToolSnapshot,
+    ActivationStatus, AddToolInput, Agent, FolderInspection, RecentTool, RunActionRequest,
+    RunLogEntry, RunRecord, Tool, ToolCard, ToolDoc, ToolSnapshot,
 };
 use jysnexus_core::organization::{
     CollectionInput, OrganizationView, SearchHit, ToolOrgPatch, ToolPageInput, PREF_EDITOR_ARGV,
     PREF_TERMINAL_ARGV,
 };
-use jysnexus_core::paths::safe_join_within;
 use std::collections::BTreeMap;
+use std::path::Path;
 use tauri::State;
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 fn internal(task: &str, err: impl std::fmt::Display) -> CoreError {
@@ -26,20 +25,20 @@ pub fn ping() -> &'static str {
     "pong"
 }
 
+// ---------------------------------------------------------------------------
+// Catálogo
+// ---------------------------------------------------------------------------
+
 #[tauri::command]
 pub async fn list_tools(state: State<'_, AppState>) -> Result<ToolSnapshot, CoreError> {
     let core = state.core().await?;
-    let snapshot = core.list_tools().await?;
-    state.update_permissions(&snapshot);
-    Ok(snapshot)
+    core.list_tools().await
 }
 
 #[tauri::command]
 pub async fn rescan_tools(state: State<'_, AppState>) -> Result<ToolSnapshot, CoreError> {
     let core = state.core().await?;
-    let snapshot = core.rescan().await?;
-    state.update_permissions(&snapshot);
-    Ok(snapshot)
+    core.rescan().await
 }
 
 #[tauri::command]
@@ -52,21 +51,89 @@ pub async fn read_tool_doc(
 }
 
 #[tauri::command]
-pub async fn start_run(
-    request: RunRequest,
-    state: State<'_, AppState>,
-) -> Result<StartRunOutcome, CoreError> {
-    let core = state.core().await?;
-    core.start_run(request).await
+pub async fn pick_folder(app: tauri::AppHandle) -> Result<Option<String>, CoreError> {
+    tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .blocking_pick_folder()
+            .map(|path| path.to_string())
+    })
+    .await
+    .map_err(|err| internal("pick_folder", err))
 }
 
 #[tauri::command]
-pub async fn confirm_and_start_run(
-    request: RunRequest,
+pub async fn inspect_folder(
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<FolderInspection, CoreError> {
+    let core = state.core().await?;
+    core.inspect_folder(Path::new(&path)).await
+}
+
+#[tauri::command]
+pub async fn add_tool(
+    input: AddToolInput,
+    state: State<'_, AppState>,
+) -> Result<Tool, CoreError> {
+    let core = state.core().await?;
+    core.add_tool(input).await
+}
+
+#[tauri::command]
+pub async fn update_tool_card(
+    tool_id: String,
+    card: ToolCard,
+    state: State<'_, AppState>,
+) -> Result<Tool, CoreError> {
+    let core = state.core().await?;
+    core.update_tool_card(&tool_id, card).await
+}
+
+#[tauri::command]
+pub async fn remove_tool(
+    tool_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), CoreError> {
+    let core = state.core().await?;
+    let _ = core.remove_tool(&tool_id).await?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Ações e execução
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn open_tool_action(
+    tool_id: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), CoreError> {
+    let core = state.core().await?;
+    let target =
+        tokio::task::spawn_blocking(move || core.resolve_open_target(&tool_id))
+            .await
+            .map_err(|err| internal("open_tool_action", err))??;
+
+    if target.starts_with("http://") || target.starts_with("https://") {
+        app.opener()
+            .open_url(target, None::<&str>)
+            .map_err(|err| internal("open_tool_action", err))
+    } else {
+        app.opener()
+            .open_path(target, None::<&str>)
+            .map_err(|err| internal("open_tool_action", err))
+    }
+}
+
+#[tauri::command]
+pub async fn run_tool_action(
+    request: RunActionRequest,
     state: State<'_, AppState>,
 ) -> Result<RunRecord, CoreError> {
     let core = state.core().await?;
-    core.confirm_and_start_run(request).await
+    core.run_tool_action(request).await
 }
 
 #[tauri::command]
@@ -93,6 +160,10 @@ pub async fn get_latest_run(
     core.get_latest_run(&tool_id).await
 }
 
+// ---------------------------------------------------------------------------
+// Integrações MCP e Skill
+// ---------------------------------------------------------------------------
+
 #[tauri::command]
 pub async fn list_activations(
     tool_id: String,
@@ -105,27 +176,68 @@ pub async fn list_activations(
 }
 
 #[tauri::command]
-pub async fn set_activation(
+pub async fn apply_mcp_config(
     tool_id: String,
     agent: Agent,
-    kind: IntegrationKind,
-    enabled: bool,
     state: State<'_, AppState>,
 ) -> Result<ActivationStatus, CoreError> {
     let core = state.core().await?;
-    tokio::task::spawn_blocking(move || core.set_activation(&tool_id, agent, kind, enabled))
+    tokio::task::spawn_blocking(move || core.apply_mcp_config(&tool_id, agent))
         .await
-        .map_err(|err| internal("set_activation", err))?
+        .map_err(|err| internal("apply_mcp_config", err))?
 }
 
 #[tauri::command]
-pub async fn scaffold_tool(
-    spec: ScaffoldSpec,
+pub async fn remove_mcp_config(
+    tool_id: String,
+    agent: Agent,
     state: State<'_, AppState>,
-) -> Result<ScaffoldResult, CoreError> {
+) -> Result<ActivationStatus, CoreError> {
     let core = state.core().await?;
-    core.scaffold_tool(spec).await
+    tokio::task::spawn_blocking(move || core.remove_mcp_config(&tool_id, agent))
+        .await
+        .map_err(|err| internal("remove_mcp_config", err))?
 }
+
+#[tauri::command]
+pub async fn install_skill(
+    tool_id: String,
+    agent: Agent,
+    state: State<'_, AppState>,
+) -> Result<ActivationStatus, CoreError> {
+    let core = state.core().await?;
+    tokio::task::spawn_blocking(move || core.install_skill(&tool_id, agent))
+        .await
+        .map_err(|err| internal("install_skill", err))?
+}
+
+#[tauri::command]
+pub async fn copy_skill(
+    tool_id: String,
+    target_dir: String,
+    state: State<'_, AppState>,
+) -> Result<String, CoreError> {
+    let core = state.core().await?;
+    tokio::task::spawn_blocking(move || core.copy_skill(&tool_id, Path::new(&target_dir)))
+        .await
+        .map_err(|err| internal("copy_skill", err))?
+}
+
+#[tauri::command]
+pub async fn remove_skill(
+    tool_id: String,
+    agent: Agent,
+    state: State<'_, AppState>,
+) -> Result<ActivationStatus, CoreError> {
+    let core = state.core().await?;
+    tokio::task::spawn_blocking(move || core.remove_skill(&tool_id, agent))
+        .await
+        .map_err(|err| internal("remove_skill", err))?
+}
+
+// ---------------------------------------------------------------------------
+// Organização, busca, atalhos e preferências
+// ---------------------------------------------------------------------------
 
 #[tauri::command]
 pub async fn get_preferences(
@@ -149,44 +261,6 @@ pub async fn set_preference(
     let core = state.core().await?;
     core.set_preference(&key, &value).await
 }
-
-pub fn validate_app_entry(
-    paths: &AppPaths,
-    tool_id: &str,
-    entry: &str,
-    platform: Platform,
-) -> Result<String, CoreError> {
-    let tool_dir = paths.tools_dir.join(tool_id);
-    if !tool_dir.is_dir() {
-        return Err(CoreError::ToolNotFound(tool_id.to_string()));
-    }
-    let resolved = safe_join_within(&tool_dir, entry, false)?;
-    if !resolved.is_file() {
-        return Err(CoreError::InvalidArgs(format!(
-            "entrada da tela não encontrada: {entry:?}"
-        )));
-    }
-    app_url(platform, tool_id, entry)
-}
-
-#[tauri::command]
-pub async fn get_app_url(tool_id: String, state: State<'_, AppState>) -> Result<String, CoreError> {
-    let core = state.core().await?;
-    let snapshot = core.list_tools().await?;
-    let tool = snapshot
-        .tools
-        .iter()
-        .find(|tool| tool.id == tool_id)
-        .ok_or_else(|| CoreError::ToolNotFound(tool_id.clone()))?;
-    let app = tool.interfaces.app.as_ref().ok_or_else(|| {
-        CoreError::InvalidArgs(format!("a ferramenta {tool_id} não tem interface app"))
-    })?;
-    validate_app_entry(state.paths(), &tool_id, &app.entry, Platform::current())
-}
-
-// ---------------------------------------------------------------------------
-// Organização do catálogo (Fase 4)
-// ---------------------------------------------------------------------------
 
 #[tauri::command]
 pub async fn get_organization(state: State<'_, AppState>) -> Result<OrganizationView, CoreError> {
@@ -345,15 +419,12 @@ pub async fn open_tool_folder(
     app: tauri::AppHandle,
 ) -> Result<(), CoreError> {
     let core = state.core().await?;
-    let snapshot = core.list_tools().await?;
-    let tool = snapshot
-        .tools
-        .iter()
-        .find(|tool| tool.id == tool_id)
-        .ok_or_else(|| CoreError::ToolNotFound(tool_id.clone()))?;
-    let dir = tool.dir.to_string_lossy().to_string();
+    let _ = core.list_tools().await?;
+    let dir = tokio::task::spawn_blocking(move || core.resolve_tool_dir(&tool_id))
+        .await
+        .map_err(|err| internal("open_tool_folder", err))??;
     app.opener()
-        .open_path(dir, None::<&str>)
+        .open_path(dir.to_string_lossy().into_owned(), None::<&str>)
         .map_err(|err| CoreError::Internal(format!("não foi possível abrir a pasta: {err}")))
 }
 

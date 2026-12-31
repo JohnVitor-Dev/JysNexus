@@ -1,72 +1,22 @@
-//! Casca Tauri 2 do JysNexus: estado gerenciado, comandos finos, eventos e protocolo `jys-app`.
+//! Casca Tauri 2 do JysNexus: estado gerenciado, comandos finos e eventos.
 
 pub mod commands;
 pub mod paths;
-pub mod protocol;
 pub mod state;
 
 use jysnexus_core::model::{CoreConfig, CoreEvent};
 use jysnexus_core::Core;
-use protocol::{Platform, ResponseParts};
 use state::AppState;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{Emitter, Manager};
 use tokio::sync::broadcast::error::RecvError;
 
-fn response_from_parts(parts: ResponseParts) -> tauri::http::Response<Vec<u8>> {
-    let mut builder = tauri::http::Response::builder().status(parts.status);
-    for (name, value) in &parts.headers {
-        builder = builder.header(name.as_str(), value.as_str());
-    }
-    match builder.body(parts.body) {
-        Ok(response) => response,
-        Err(_) => tauri::http::Response::builder()
-            .status(500)
-            .header("content-type", "text/plain; charset=utf-8")
-            .body(b"Internal Server Error".to_vec())
-            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
-    }
-}
-
-fn handle_protocol_request(
-    ctx: tauri::UriSchemeContext<'_, tauri::Wry>,
-    request: tauri::http::Request<Vec<u8>>,
-) -> tauri::http::Response<Vec<u8>> {
-    let app = ctx.app_handle();
-    let Some(state) = app.try_state::<AppState>() else {
-        return response_from_parts(ResponseParts {
-            status: 404,
-            headers: vec![("content-type".into(), "text/plain; charset=utf-8".into())],
-            body: b"Not Found".to_vec(),
-        });
-    };
-    let state = state.inner().clone();
-    let tools_dir = state.tools_dir();
-    let permissions_for = |tool_id: &str| -> Option<Vec<jysnexus_core::model::Permission>> {
-        if let Some(perms) = state.permissions_for(tool_id) {
-            return Some(perms);
-        }
-        protocol::read_permissions_from_disk(&tools_dir, tool_id)
-    };
-    let uri = request.uri();
-    let parts = protocol::serve_app_request(
-        &tools_dir,
-        &permissions_for,
-        Platform::current(),
-        request.method().as_str(),
-        uri.host(),
-        uri.path(),
-    );
-    response_from_parts(parts)
-}
-
-async fn forward_events(app: tauri::AppHandle, state: AppState, core: Arc<Core>) {
+async fn forward_events(app: tauri::AppHandle, core: Arc<Core>) {
     let mut receiver = core.subscribe();
     loop {
         match receiver.recv().await {
             Ok(CoreEvent::ToolsChanged { snapshot }) => {
-                state.update_permissions(&snapshot);
                 let _ = app.emit("workspace://changed", &snapshot);
             }
             Ok(CoreEvent::RunLog { entry }) => {
@@ -82,7 +32,6 @@ async fn forward_events(app: tauri::AppHandle, state: AppState, core: Arc<Core>)
                 eprintln!("[jysnexus] eventos descartados por lentidão: {skipped}");
                 match core.list_tools().await {
                     Ok(snapshot) => {
-                        state.update_permissions(&snapshot);
                         let _ = app.emit("workspace://changed", &snapshot);
                     }
                     Err(err) => eprintln!("[jysnexus] falha ao reobter snapshot: {err}"),
@@ -95,8 +44,8 @@ async fn forward_events(app: tauri::AppHandle, state: AppState, core: Arc<Core>)
 
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .register_uri_scheme_protocol("jys-app", handle_protocol_request)
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -108,7 +57,6 @@ pub fn run() {
             let resolved =
                 paths::resolve_app_paths(&data_dir, cfg!(debug_assertions), repo_root.as_deref());
             let _ = std::fs::create_dir_all(&resolved.data_dir);
-            let _ = std::fs::create_dir_all(&resolved.tools_dir);
 
             let state = AppState::new(resolved);
             app.manage(state.clone());
@@ -124,14 +72,9 @@ pub fn run() {
                 match Core::open(config).await {
                     Ok(core) => {
                         state.set_core(core.clone());
-                        tauri::async_runtime::spawn(forward_events(
-                            handle.clone(),
-                            state.clone(),
-                            core.clone(),
-                        ));
+                        tauri::async_runtime::spawn(forward_events(handle.clone(), core.clone()));
                         match core.list_tools().await {
                             Ok(snapshot) => {
-                                state.update_permissions(&snapshot);
                                 let _ = handle.emit("workspace://changed", &snapshot);
                             }
                             Err(err) => eprintln!("[jysnexus] varredura inicial falhou: {err}"),
@@ -150,17 +93,24 @@ pub fn run() {
             commands::list_tools,
             commands::rescan_tools,
             commands::read_tool_doc,
-            commands::start_run,
-            commands::confirm_and_start_run,
+            commands::pick_folder,
+            commands::inspect_folder,
+            commands::add_tool,
+            commands::update_tool_card,
+            commands::remove_tool,
+            commands::open_tool_action,
+            commands::run_tool_action,
             commands::stop_run,
             commands::get_run_logs,
             commands::get_latest_run,
             commands::list_activations,
-            commands::set_activation,
-            commands::scaffold_tool,
+            commands::apply_mcp_config,
+            commands::remove_mcp_config,
+            commands::install_skill,
+            commands::copy_skill,
+            commands::remove_skill,
             commands::get_preferences,
             commands::set_preference,
-            commands::get_app_url,
             commands::get_organization,
             commands::update_tool_meta,
             commands::update_tool_page,

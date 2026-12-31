@@ -1,10 +1,8 @@
-//! Estado gerenciado da casca Tauri: paths, `Core` aberto em background e snapshot de permissões.
+//! Estado gerenciado da casca Tauri: paths, `Core` aberto em background e encerramento.
 
 use crate::paths::AppPaths;
 use jysnexus_core::error::CoreError;
-use jysnexus_core::model::{Permission, ToolSnapshot};
 use jysnexus_core::Core;
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use tokio::sync::Notify;
@@ -14,11 +12,10 @@ struct Inner {
     core: RwLock<Option<Arc<Core>>>,
     open_error: RwLock<Option<String>>,
     ready: Notify,
-    permissions: RwLock<BTreeMap<String, Vec<Permission>>>,
     shutdown_done: AtomicBool,
 }
 
-/// Handle clonável compartilhado entre comandos, eventos, protocolo e encerramento.
+/// Handle clonável compartilhado entre comandos, eventos e encerramento.
 #[derive(Clone)]
 pub struct AppState {
     inner: Arc<Inner>,
@@ -32,7 +29,6 @@ impl AppState {
                 core: RwLock::new(None),
                 open_error: RwLock::new(None),
                 ready: Notify::new(),
-                permissions: RwLock::new(BTreeMap::new()),
                 shutdown_done: AtomicBool::new(false),
             }),
         }
@@ -40,10 +36,6 @@ impl AppState {
 
     pub fn paths(&self) -> &AppPaths {
         &self.inner.paths
-    }
-
-    pub fn tools_dir(&self) -> std::path::PathBuf {
-        self.inner.paths.tools_dir.clone()
     }
 
     /// Marca o core como pronto e acorda comandos que aguardavam a abertura.
@@ -90,28 +82,6 @@ impl AppState {
             }
             notified.await;
         }
-    }
-
-    pub fn update_permissions(&self, snapshot: &ToolSnapshot) {
-        let map: BTreeMap<String, Vec<Permission>> = snapshot
-            .tools
-            .iter()
-            .map(|tool| (tool.id.clone(), tool.permissions.clone()))
-            .collect();
-        *self
-            .inner
-            .permissions
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = map;
-    }
-
-    pub fn permissions_for(&self, tool_id: &str) -> Option<Vec<Permission>> {
-        self.inner
-            .permissions
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(tool_id)
-            .cloned()
     }
 
     /// Encerra execuções/watcher uma única vez (idempotente).
