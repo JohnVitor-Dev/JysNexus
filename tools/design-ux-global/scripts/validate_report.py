@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Validador determinístico do formato de relatório da skill design-ux-global.
+"""Validador determinístico do relatório do modo AUDITAR da skill design-ux-global.
+
+O formato de achados com severidade vale apenas para auditoria (ou para a etapa
+de auditoria de um redesenho); não valida as saídas dos modos criar/redesenhar.
 
 Verifica:
 - Seções obrigatórias: Contexto avaliado, Achados, Tensões avaliadas, Lacunas e limitações
@@ -123,7 +126,7 @@ def validate_report(text: str) -> dict:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Valida o formato Markdown de um relatório gerado pela skill design-ux-global."
+        description="Valida o formato Markdown do relatório de auditoria (modo auditar) da skill design-ux-global."
     )
     parser.add_argument("path", nargs="?", help="Caminho do arquivo Markdown a validar.")
     parser.add_argument("--stdin", action="store_true", help="Lê o relatório a partir de stdin.")

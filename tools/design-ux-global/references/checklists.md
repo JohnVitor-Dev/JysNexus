@@ -1,8 +1,8 @@
 # Checklists Acionáveis
 
-Checklists derivados exclusivamente das regras consolidadas em `references/`. Use apenas os blocos relevantes ao tipo de revisão ou projeto.
+Checklists derivados exclusivamente das regras consolidadas em `references/`. Use apenas os blocos relevantes ao tipo de revisão ou projeto: o bloco 1 atende ao modo **auditar**; o bloco 2 ao modo **criar**; o modo **redesenhar** aplica o bloco 1 antes e o bloco 2 depois.
 
-## 1. Auditoria Rápida de Tela ou Fluxo Existente
+## 1. Auditoria Rápida de Tela ou Fluxo Existente (modo auditar)
 - [ ] **Hierarquia (`HIE-01`–`HIE-09`):** Primário, secundário e terciário distintos por cor/peso (não só tamanho)? Uma ação primária clara por área, sem botões destrutivos roubando foco?
 - [ ] **Minimalismo útil (`HIE-11`, `HIE-13`):** Há ruído removível? Há contexto ou explicação faltando (efeito HelloBar)? Todo elemento e espaço vazio têm propósito?
 - [ ] **Espaçamento e layout (`LAY-01`–`LAY-07`):** Medidas dentro de escala consistente? Larguras contidas ao necessário? Mais espaço entre grupos do que dentro de cada grupo?
@@ -15,7 +15,7 @@ Checklists derivados exclusivamente das regras consolidadas em `references/`. Us
 - [ ] **Erros (`ERR-P01`–`ERR-P05`, `ERR-R01`–`ERR-R06`):** Erros perto da origem, redundantes (não só cor), sem culpar, sem código técnico e com saída construtiva? Dados preservados?
 - [ ] **Reconhecimento, eficiência e ajuda (`REC-01`–`REC-03`, `EFI-01`–`EFI-04`, `AJU-01`–`AJU-03`):** Opções visíveis? Ícones não universais rotulados? Caminho rápido não substitui o guiado? Ajuda contextual dispensável? Estado vazio com CTA e sem filtros inúteis?
 
-## 2. Projeto de Nova Tela ou Fluxo
+## 2. Projeto de Nova Tela ou Fluxo (modo criar)
 - [ ] Começou pela funcionalidade concreta antes da casca/navegação (`PRO-01`)?
 - [ ] Explorou em baixa fidelidade / escala de cinza antes de cor, fonte e sombra (`PRO-02`)?
 - [ ] Definiu a menor versão útil implementável agora (`PRO-03`, `PRO-04`)?
