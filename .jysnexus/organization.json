@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "collections": [],
+  "tools": {
+    "exemplo-app": {
+      "status": "development",
+      "favorite": true,
+      "collections": [],
+      "tags": [],
+      "purpose": "",
+      "howTo": "",
+      "examples": "",
+      "notes": "",
+      "pending": [],
+      "uses": []
+    },
+    "exemplo-cli": {
+      "status": "development",
+      "favorite": true,
+      "collections": [],
+      "tags": [],
+      "purpose": "",
+      "howTo": "",
+      "examples": "",
+      "notes": "",
+      "pending": [],
+      "uses": []
+    },
+    "exemplo-mcp": {
+      "status": "development",
+      "favorite": true,
+      "collections": [],
+      "tags": [],
+      "purpose": "",
+      "howTo": "",
+      "examples": "",
+      "notes": "",
+      "pending": [],
+      "uses": []
+    },
+    "exemplo-skill": {
+      "status": "development",
+      "favorite": true,
+      "collections": [],
+      "tags": [],
+      "purpose": "",
+      "howTo": "",
+      "examples": "",
+      "notes": "",
+      "pending": [],
+      "uses": []
+    }
+  }
+}
