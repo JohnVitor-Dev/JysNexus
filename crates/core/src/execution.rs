@@ -1,16 +1,16 @@
-//! Execução de ferramentas, resolução de `argv[0]` e gerenciamento de processos (T2).
+//! Execução simples de ações (`open`, `run`, `install`) e gerenciamento de processos.
 //! Contrato: `docs/arquitetura.md` §5.
 
 use crate::error::{CoreError, Result};
 use crate::model::{
-    ApprovalRequest, CoreEvent, LogStream, ResolvedCommand, RunLogEntry, RunRecord, RunRequest,
-    RunStatus, StartRunOutcome, TargetOs, Tool,
+    ActionKind, CoreEvent, LogStream, ResolvedCommand, RunActionRequest, RunLogEntry, RunRecord,
+    RunStatus, Tool,
 };
 use crate::paths;
 use crate::state::Store;
 use command_group::{AsyncCommandGroup, AsyncGroupChild};
 use std::collections::{HashMap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -34,443 +34,70 @@ const TRUNCATION_NOTICE: &str = "… saída truncada …";
 /// Tempo de espera gracioso antes de forçar a árvore de processos no stop.
 const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
-// ---------------------------------------------------------------------------
-// Resolução de cwd e argv[0] (docs/arquitetura.md §5.1.1)
-// ---------------------------------------------------------------------------
-
-/// Resolve `commands.<so>.cwd` (ou `"."`) contra `tool_dir`, exigindo diretório existente dentro dela.
-pub fn resolve_cwd(tool_dir: &Path, cwd: &str) -> Result<PathBuf> {
-    if !paths::is_valid_relative_path(cwd, true) {
-        return Err(CoreError::CwdInvalid(format!(
-            "caminho relativo de cwd inválido: {cwd:?}"
-        )));
-    }
-    let tool_canon = dunce::canonicalize(tool_dir)
-        .map_err(|err| CoreError::CwdInvalid(format!("pasta da ferramenta inacessível: {err}")))?;
-    let candidate = if cwd == "." {
-        tool_canon.clone()
-    } else {
-        let mut path = tool_canon.clone();
-        for segment in cwd.split('/') {
-            path.push(segment);
+/// Resolve o comando declarado por uma ação (`open`, `run` ou `install`).
+///
+/// Sem shell implícito: `argv[0]` é resolvido via `paths::resolve_command`.
+pub fn resolve_action_command(tool: &Tool, action: ActionKind) -> Result<ResolvedCommand> {
+    let (argv, cwd) = match action {
+        ActionKind::Open => {
+            let open = tool.actions.open.as_ref().ok_or_else(|| {
+                CoreError::InvalidArgs(format!(
+                    "a ferramenta {} não declara ação \"open\"",
+                    tool.id
+                ))
+            })?;
+            let command = open.command.as_deref().ok_or_else(|| {
+                CoreError::InvalidArgs(format!(
+                    "a ação \"open\" da ferramenta {} não declara comando (command)",
+                    tool.id
+                ))
+            })?;
+            (command, open.cwd.as_deref())
         }
-        path
+        ActionKind::Run => {
+            let run = tool.actions.run.as_ref().ok_or_else(|| {
+                CoreError::InvalidArgs(format!(
+                    "a ferramenta {} não declara ação \"run\"",
+                    tool.id
+                ))
+            })?;
+            (run.command.as_slice(), run.cwd.as_deref())
+        }
+        ActionKind::Install => {
+            let install = tool.actions.install.as_ref().ok_or_else(|| {
+                CoreError::InvalidArgs(format!(
+                    "a ferramenta {} não declara ação \"install\"",
+                    tool.id
+                ))
+            })?;
+            let command = install.command.as_deref().ok_or_else(|| {
+                CoreError::InvalidArgs(format!(
+                    "a ação \"install\" da ferramenta {} não declara comando (command)",
+                    tool.id
+                ))
+            })?;
+            (command, install.cwd.as_deref())
+        }
     };
-    let resolved = dunce::canonicalize(&candidate)
-        .map_err(|err| CoreError::CwdInvalid(format!("cwd {cwd:?} inacessível: {err}")))?;
-    if !resolved.starts_with(&tool_canon) {
-        return Err(CoreError::CwdInvalid(format!(
-            "cwd {cwd:?} escapa da pasta da ferramenta"
+
+    if argv.is_empty() {
+        return Err(CoreError::InvalidArgs(format!(
+            "a ação {:?} da ferramenta {} possui comando vazio",
+            action.as_str(),
+            tool.id
         )));
     }
-    if !resolved.is_dir() {
-        return Err(CoreError::CwdInvalid(format!(
-            "cwd {cwd:?} não é um diretório"
-        )));
-    }
-    Ok(resolved)
+
+    resolve_argv_for_tool(&tool.dir, argv, cwd)
 }
 
-/// Resolve `raw_argv[0]` e `cwd` conforme `docs/arquitetura.md` §5.1.1 para o SO atual.
-///
-/// - nome simples: somente via `PATH`;
-/// - relativo (contém separador ou começa com `./`, `.\\`, `../`): relativo ao `cwd` resolvido,
-///   confinado a `tool_dir`; Windows testa `.exe`/`.com`, Linux exige bit `x`;
-/// - absoluto: usado como está, com verificação de executabilidade.
+/// Resolve `raw_argv` e `cwd` (opcional; padrão `tool_dir`) sem shell implícito.
 pub fn resolve_argv_for_tool(
     tool_dir: &Path,
     raw_argv: &[String],
-    cwd: &str,
+    cwd: Option<&str>,
 ) -> Result<ResolvedCommand> {
-    if raw_argv.is_empty() {
-        return Err(CoreError::InvalidArgs("argv vazio".into()));
-    }
-    if raw_argv.iter().any(|token| token.contains('\0')) {
-        return Err(CoreError::InvalidArgs(
-            "argumento contém caractere NUL".into(),
-        ));
-    }
-    let program = raw_argv[0].as_str();
-    if program.is_empty() {
-        return Err(CoreError::InvalidArgs("programa vazio".into()));
-    }
-    let cwd_abs = resolve_cwd(tool_dir, cwd)?;
-    let tool_canon = dunce::canonicalize(tool_dir)
-        .map_err(|err| CoreError::CwdInvalid(format!("pasta da ferramenta inacessível: {err}")))?;
-
-    let resolved_program = if Path::new(program).is_absolute() {
-        resolve_absolute(program)?
-    } else if is_simple_name(program) {
-        resolve_simple_name(program)?
-    } else {
-        resolve_relative(&tool_canon, &cwd_abs, program)?
-    };
-
-    Ok(ResolvedCommand {
-        program: path_to_string(resolved_program),
-        args: raw_argv[1..].to_vec(),
-        cwd: path_to_string(cwd_abs),
-    })
-}
-
-/// Resolve o comando do SO atual para a ferramenta (`for_mcp = true` usa `mcp` ou, se ausente, `run`).
-pub fn resolve_tool_command(tool: &Tool, for_mcp: bool) -> Result<ResolvedCommand> {
-    let os = TargetOs::current().ok_or_else(|| {
-        CoreError::UnsupportedOs("sistema operacional não suportado nativamente".into())
-    })?;
-    let os_commands = tool.commands.for_os(os).ok_or_else(|| {
-        CoreError::UnsupportedOs(format!(
-            "ferramenta {} sem comando para {}",
-            tool.id,
-            os.key()
-        ))
-    })?;
-    let argv = if for_mcp {
-        os_commands.mcp_or_run()
-    } else {
-        os_commands.run_command()
-    }
-    .ok_or_else(|| {
-        CoreError::UnsupportedOs(format!(
-            "ferramenta {} sem comando {} para {}",
-            tool.id,
-            if for_mcp { "MCP" } else { "run" },
-            os.key()
-        ))
-    })?;
-    resolve_argv_for_tool(&tool.dir, argv, os_commands.cwd_or_dot())
-}
-
-fn is_simple_name(program: &str) -> bool {
-    if program == "." || program == ".." {
-        return false;
-    }
-    !program.contains('/') && !program.contains('\\')
-}
-
-fn path_to_string(path: impl AsRef<Path>) -> String {
-    path.as_ref().to_string_lossy().into_owned()
-}
-
-fn normalize_lexical(path: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
-            Component::RootDir => out.push(component.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::Normal(part) => out.push(part),
-        }
-    }
-    out
-}
-
-#[cfg(windows)]
-fn has_extension_ci(program: &str, ext: &str) -> bool {
-    program.to_ascii_lowercase().ends_with(ext)
-}
-
-#[cfg(windows)]
-fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut os = path.as_os_str().to_os_string();
-    os.push(suffix);
-    PathBuf::from(os)
-}
-
-#[cfg(windows)]
-fn native_pathexts() -> Vec<String> {
-    let mut exts: Vec<String> = Vec::new();
-    if let Some(raw) = std::env::var_os("PATHEXT") {
-        if let Some(raw) = raw.to_str() {
-            for part in raw.split(';') {
-                let ext = part.trim().to_ascii_lowercase();
-                if (ext == ".exe" || ext == ".com") && !exts.contains(&ext) {
-                    exts.push(ext);
-                }
-            }
-        }
-    }
-    if exts.is_empty() {
-        exts.push(".exe".into());
-        exts.push(".com".into());
-    }
-    exts
-}
-
-#[cfg(windows)]
-fn path_search_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(path) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path) {
-            if !dir.as_os_str().is_empty() {
-                dirs.push(dir);
-            }
-        }
-    }
-    dirs
-}
-
-#[cfg(windows)]
-fn absolutize(path: PathBuf) -> PathBuf {
-    if let Ok(canon) = dunce::canonicalize(&path) {
-        return canon;
-    }
-    if path.is_absolute() {
-        path
-    } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(&path))
-            .unwrap_or(path)
-    }
-}
-
-#[cfg(windows)]
-fn resolve_simple_name(name: &str) -> Result<PathBuf> {
-    let exts = native_pathexts();
-    let lower = name.to_ascii_lowercase();
-    let candidates: Vec<String> = if lower.ends_with(".exe") || lower.ends_with(".com") {
-        vec![name.to_string()]
-    } else {
-        exts.iter().map(|ext| format!("{name}{ext}")).collect()
-    };
-    let dirs = path_search_dirs();
-    for dir in &dirs {
-        for cand_name in &candidates {
-            let cand = dir.join(cand_name);
-            if std::fs::metadata(&cand)
-                .map(|meta| meta.is_file())
-                .unwrap_or(false)
-            {
-                return Ok(absolutize(cand));
-            }
-        }
-    }
-
-    // Extensões não nativas (.bat/.cmd/.ps1 etc.) ou arquivo sem extensão existente:
-    // rejeita explicitamente em vez de tentar via shell.
-    let mut disallowed = vec![name.to_string()];
-    if !lower.contains('.') {
-        disallowed.push(format!("{name}.bat"));
-        disallowed.push(format!("{name}.cmd"));
-        disallowed.push(format!("{name}.ps1"));
-    }
-    for dir in &dirs {
-        for cand_name in &disallowed {
-            if std::fs::metadata(dir.join(cand_name))
-                .map(|meta| meta.is_file())
-                .unwrap_or(false)
-            {
-                return Err(CoreError::ProgramNotExecutable(name.to_string()));
-            }
-        }
-    }
-    Err(CoreError::ProgramNotFound(name.to_string()))
-}
-
-#[cfg(windows)]
-fn require_absolute_file(path: &Path, program: &str) -> Result<PathBuf> {
-    match std::fs::metadata(path) {
-        Ok(meta) if meta.is_file() => Ok(path.to_path_buf()),
-        Ok(_) => Err(CoreError::ProgramNotExecutable(program.to_string())),
-        Err(_) => Err(CoreError::ProgramNotFound(program.to_string())),
-    }
-}
-
-#[cfg(windows)]
-fn resolve_absolute(program: &str) -> Result<PathBuf> {
-    let raw = PathBuf::from(program);
-    if has_extension_ci(program, ".exe") || has_extension_ci(program, ".com") {
-        return require_absolute_file(&raw, program);
-    }
-    let mut found_not_exec = false;
-    for ext in [".exe", ".com"] {
-        let cand = append_suffix(&raw, ext);
-        match std::fs::metadata(&cand) {
-            Ok(meta) if meta.is_file() => return Ok(cand),
-            Ok(_) => found_not_exec = true,
-            Err(_) => {}
-        }
-    }
-    match std::fs::metadata(&raw) {
-        Ok(_) => Err(CoreError::ProgramNotExecutable(program.to_string())),
-        Err(_) if found_not_exec => Err(CoreError::ProgramNotExecutable(program.to_string())),
-        Err(_) => Err(CoreError::ProgramNotFound(program.to_string())),
-    }
-}
-
-#[cfg(windows)]
-fn resolve_relative(tool_canon: &Path, cwd_abs: &Path, program: &str) -> Result<PathBuf> {
-    let raw = cwd_abs.join(program);
-    let raw_norm = normalize_lexical(&raw);
-    if !raw_norm.starts_with(tool_canon) {
-        return Err(CoreError::ProgramEscapesTool(program.to_string()));
-    }
-
-    if has_extension_ci(program, ".exe") || has_extension_ci(program, ".com") {
-        return match std::fs::metadata(&raw) {
-            Ok(meta) => {
-                let canon = dunce::canonicalize(&raw)
-                    .map_err(|_| CoreError::ProgramNotFound(program.to_string()))?;
-                if !canon.starts_with(tool_canon) {
-                    return Err(CoreError::ProgramEscapesTool(program.to_string()));
-                }
-                if meta.is_file() {
-                    Ok(canon)
-                } else {
-                    Err(CoreError::ProgramNotExecutable(program.to_string()))
-                }
-            }
-            Err(_) => Err(CoreError::ProgramNotFound(program.to_string())),
-        };
-    }
-
-    let mut found_but_not_exec = false;
-    for ext in [".exe", ".com"] {
-        let cand = append_suffix(&raw, ext);
-        let cand_norm = normalize_lexical(&cand);
-        if !cand_norm.starts_with(tool_canon) {
-            return Err(CoreError::ProgramEscapesTool(program.to_string()));
-        }
-        match std::fs::metadata(&cand) {
-            Ok(meta) => {
-                let canon = dunce::canonicalize(&cand)
-                    .map_err(|_| CoreError::ProgramNotFound(program.to_string()))?;
-                if !canon.starts_with(tool_canon) {
-                    return Err(CoreError::ProgramEscapesTool(program.to_string()));
-                }
-                if meta.is_file() {
-                    return Ok(canon);
-                }
-                found_but_not_exec = true;
-            }
-            Err(_) => {}
-        }
-    }
-
-    match std::fs::metadata(&raw) {
-        Ok(_) => {
-            let canon = dunce::canonicalize(&raw)
-                .map_err(|_| CoreError::ProgramNotFound(program.to_string()))?;
-            if !canon.starts_with(tool_canon) {
-                return Err(CoreError::ProgramEscapesTool(program.to_string()));
-            }
-            // Existe, mas sem extensão nativa ou com extensão não executável direta.
-            Err(CoreError::ProgramNotExecutable(program.to_string()))
-        }
-        Err(_) => {
-            if found_but_not_exec {
-                Err(CoreError::ProgramNotExecutable(program.to_string()))
-            } else {
-                Err(CoreError::ProgramNotFound(program.to_string()))
-            }
-        }
-    }
-}
-
-#[cfg(unix)]
-fn is_executable(meta: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    meta.is_file() && (meta.permissions().mode() & 0o111) != 0
-}
-
-#[cfg(unix)]
-fn absolutize(path: PathBuf) -> PathBuf {
-    if let Ok(canon) = dunce::canonicalize(&path) {
-        return canon;
-    }
-    if path.is_absolute() {
-        path
-    } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(&path))
-            .unwrap_or(path)
-    }
-}
-
-#[cfg(unix)]
-fn resolve_simple_name(name: &str) -> Result<PathBuf> {
-    let mut found_not_exec = false;
-    if let Some(path) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path) {
-            if dir.as_os_str().is_empty() {
-                continue;
-            }
-            let cand = dir.join(name);
-            match std::fs::metadata(&cand) {
-                Ok(meta) if meta.is_file() => {
-                    if is_executable(&meta) {
-                        return Ok(absolutize(cand));
-                    }
-                    found_not_exec = true;
-                }
-                Ok(_) => {}
-                Err(_) => {}
-            }
-        }
-    }
-    if found_not_exec {
-        Err(CoreError::ProgramNotExecutable(name.to_string()))
-    } else {
-        Err(CoreError::ProgramNotFound(name.to_string()))
-    }
-}
-
-#[cfg(unix)]
-fn resolve_absolute(program: &str) -> Result<PathBuf> {
-    let path = PathBuf::from(program);
-    match std::fs::metadata(&path) {
-        Ok(meta) if is_executable(&meta) => Ok(path),
-        Ok(_) => Err(CoreError::ProgramNotExecutable(program.to_string())),
-        Err(_) => Err(CoreError::ProgramNotFound(program.to_string())),
-    }
-}
-
-#[cfg(unix)]
-fn resolve_relative(tool_canon: &Path, cwd_abs: &Path, program: &str) -> Result<PathBuf> {
-    let raw = cwd_abs.join(program);
-    let raw_norm = normalize_lexical(&raw);
-    if !raw_norm.starts_with(tool_canon) {
-        return Err(CoreError::ProgramEscapesTool(program.to_string()));
-    }
-    match std::fs::metadata(&raw) {
-        Ok(meta) => {
-            let canon = dunce::canonicalize(&raw)
-                .map_err(|_| CoreError::ProgramNotFound(program.to_string()))?;
-            if !canon.starts_with(tool_canon) {
-                return Err(CoreError::ProgramEscapesTool(program.to_string()));
-            }
-            if !meta.is_file() || !is_executable(&meta) {
-                return Err(CoreError::ProgramNotExecutable(program.to_string()));
-            }
-            Ok(canon)
-        }
-        Err(_) => Err(CoreError::ProgramNotFound(program.to_string())),
-    }
-}
-
-#[cfg(not(any(windows, unix)))]
-fn resolve_simple_name(_name: &str) -> Result<PathBuf> {
-    Err(CoreError::UnsupportedOs(
-        "resolução de programa não suportada neste SO".into(),
-    ))
-}
-
-#[cfg(not(any(windows, unix)))]
-fn resolve_absolute(_program: &str) -> Result<PathBuf> {
-    Err(CoreError::UnsupportedOs(
-        "resolução de programa não suportada neste SO".into(),
-    ))
-}
-
-#[cfg(not(any(windows, unix)))]
-fn resolve_relative(_tool_canon: &Path, _cwd_abs: &Path, _program: &str) -> Result<PathBuf> {
-    Err(CoreError::UnsupportedOs(
-        "resolução de programa não suportada neste SO".into(),
-    ))
+    paths::resolve_command(tool_dir, raw_argv, cwd)
 }
 
 // ---------------------------------------------------------------------------
@@ -495,7 +122,7 @@ struct ActiveRun {
     final_rx: watch::Receiver<Option<RunRecord>>,
 }
 
-/// Gerenciador de execuções ativas. T2 substitui a representação interna mantendo esta API pública.
+/// Gerenciador assíncrono de execuções ativas.
 pub struct RunManager {
     inner: Arc<Inner>,
 }
@@ -511,41 +138,18 @@ impl RunManager {
         })
     }
 
-    /// Inicia a execução ou retorna `ApprovalRequired` sem iniciar nada.
-    ///
-    /// Valida argumentos CLI (`manifest::build_cli_args`), interface e comando; verifica aprovação
-    /// pelo `tool.fingerprint`; monta o `ResolvedCommand` (programa absoluto + args).
-    pub async fn start(&self, tool: &Tool, request: RunRequest) -> Result<StartRunOutcome> {
-        let command = prepare_command(tool, &request)?;
-        let store = self.inner.store.clone();
-        let tool_id = tool.id.clone();
-        let fingerprint = tool.fingerprint.clone();
-        let approved =
-            tokio::task::spawn_blocking(move || store.is_approved(&tool_id, &fingerprint))
-                .await
-                .map_err(join_error)??;
-        if !approved {
-            return Ok(StartRunOutcome::ApprovalRequired {
-                approval: approval_request(tool, &command),
-            });
-        }
-        let record = self.launch(tool, command).await?;
-        Ok(StartRunOutcome::Started { run: record })
+    /// Inicia diretamente uma ação declarada pela ferramenta (após confirmação simples na UI).
+    pub async fn start_action(&self, tool: &Tool, request: RunActionRequest) -> Result<RunRecord> {
+        let command = resolve_action_command(tool, request.action)?;
+        self.launch(tool, request.action, command).await
     }
 
-    /// Grava a aprovação para o fingerprint atual e inicia a execução.
-    pub async fn confirm_and_start(&self, tool: &Tool, request: RunRequest) -> Result<RunRecord> {
-        let command = prepare_command(tool, &request)?;
-        let store = self.inner.store.clone();
-        let tool_id = tool.id.clone();
-        let fingerprint = tool.fingerprint.clone();
-        tokio::task::spawn_blocking(move || store.approve(&tool_id, &fingerprint))
-            .await
-            .map_err(join_error)??;
-        self.launch(tool, command).await
-    }
-
-    async fn launch(&self, tool: &Tool, command: ResolvedCommand) -> Result<RunRecord> {
+    async fn launch(
+        &self,
+        tool: &Tool,
+        action: ActionKind,
+        command: ResolvedCommand,
+    ) -> Result<RunRecord> {
         let inner = self.inner.clone();
         let (record, stop_rx, final_tx) = {
             let mut guard = inner.active.lock().unwrap_or_else(|e| e.into_inner());
@@ -559,7 +163,7 @@ impl RunManager {
             let record = RunRecord {
                 id: run_id.clone(),
                 tool_id: tool.id.clone(),
-                tool_version: tool.version.clone(),
+                action,
                 command,
                 status: RunStatus::Running,
                 exit_code: None,
@@ -616,7 +220,6 @@ impl RunManager {
                     return Ok(record);
                 }
             }
-            // Se a tarefa sumiu sem registro final, tenta limpar e cair no banco.
             let mut guard = self.inner.active.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(active) = guard.runs.remove(run_id) {
                 if guard
@@ -681,28 +284,6 @@ impl RunManager {
                 }
             }
         }
-    }
-}
-
-fn prepare_command(tool: &Tool, request: &RunRequest) -> Result<ResolvedCommand> {
-    let extra_args = match tool.interfaces.cli.as_ref() {
-        Some(cli) => crate::manifest::build_cli_args(cli, &request.args)?,
-        None => Vec::new(),
-    };
-    let mut command = resolve_tool_command(tool, false)?;
-    command.args.extend(extra_args);
-    Ok(command)
-}
-
-fn approval_request(tool: &Tool, command: &ResolvedCommand) -> ApprovalRequest {
-    ApprovalRequest {
-        tool_id: tool.id.clone(),
-        tool_name: tool.name.clone(),
-        tool_version: tool.version.clone(),
-        fingerprint: tool.fingerprint.clone(),
-        command: command.clone(),
-        permissions: tool.permissions.clone(),
-        interfaces: tool.interfaces.kinds(),
     }
 }
 
@@ -954,8 +535,6 @@ async fn log_pump(
                             push_ring_and_event(&mut ring, &events, &notice);
                             pending.push(notice);
                         } else {
-                            // Após truncar, a saída continua visível ao vivo (eventos/ring),
-                            // mas não é mais persistida.
                             let entry = make_entry(&run_id, &mut next_seq, stream, text);
                             push_ring_and_event(&mut ring, &events, &entry);
                         }

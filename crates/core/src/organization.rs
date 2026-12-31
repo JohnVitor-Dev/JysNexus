@@ -1,12 +1,13 @@
-//! Organização versionável do catálogo (Fase 4). Contrato: `docs/arquitetura.md` §15.
+//! Organização versionável do catálogo. Contrato: `docs/arquitetura.md` §7.
 //!
 //! Curadoria (status, coleções, tags, favoritos, página, relações e órfãos) fica em
-//! `<workspace>/.jysnexus/organization.json`, fora de `tools/`, sem tocar no manifesto nem no
-//! `fingerprint`. Apenas os recentes ficam no SQLite (`state.rs`).
+//! `<workspace>/.jysnexus/organization.json`, sem tocar na pasta da ferramenta.
+//! Quando não sobrescritos na organização, `status`, `tags` e `notes` da ficha atuam como padrão.
 
 use crate::error::{CoreError, Result};
+pub use crate::model::ToolStatus;
 use crate::model::{ResolvedCommand, Tool};
-use crate::paths::is_valid_tool_id;
+use crate::paths::{self, is_valid_tool_id};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -24,34 +25,6 @@ pub const PREF_EDITOR_ARGV: &str = "shortcut.editor.argv";
 pub const PREF_TERMINAL_ARGV: &str = "shortcut.terminal.argv";
 const ORGANIZATION_DIR: &str = ".jysnexus";
 const ORGANIZATION_FILE: &str = "organization.json";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ToolStatus {
-    Idea,
-    #[default]
-    Development,
-    Ready,
-    Archived,
-}
-
-impl ToolStatus {
-    pub const ALL: [ToolStatus; 4] = [
-        ToolStatus::Idea,
-        ToolStatus::Development,
-        ToolStatus::Ready,
-        ToolStatus::Archived,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            ToolStatus::Idea => "Ideia",
-            ToolStatus::Development => "Em desenvolvimento",
-            ToolStatus::Ready => "Pronta",
-            ToolStatus::Archived => "Arquivada",
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -633,7 +606,7 @@ pub fn create_collection(
         .ok_or_else(|| CoreError::InvalidArgs("id da coleção é obrigatório".into()))?;
     if !is_valid_tool_id(id) {
         return Err(CoreError::InvalidArgs(format!(
-            "id de coleção inválido: {id:?} (use kebab-case, 2 a 48 caracteres)"
+            "id de coleção inválido: {id:?} (use kebab-case, 2 a 64 caracteres)"
         )));
     }
     let name = input.name.trim().to_string();
@@ -745,7 +718,6 @@ pub fn relink_orphan(workspace_dir: &Path, old_id: &str, new_id: &str) -> Result
             .remove(old_id)
             .ok_or_else(|| CoreError::ToolNotFound(old_id.to_string()))?;
         file.tools.insert(new_id.to_string(), entry);
-        // Relações que apontavam para o id antigo acompanham o religamento.
         for (source, item) in file.tools.iter_mut() {
             let mut seen = BTreeSet::new();
             let mut rewritten = Vec::with_capacity(item.uses.len());
@@ -777,7 +749,7 @@ pub fn delete_orphan(workspace_dir: &Path, orphan_id: &str) -> Result<Organizati
 }
 
 // ---------------------------------------------------------------------------
-// Visão e órfãos
+// Visão, conciliação ficha × organização e órfãos
 // ---------------------------------------------------------------------------
 
 fn compute_used_by(file: &OrganizationFile) -> BTreeMap<String, Vec<String>> {
@@ -796,20 +768,42 @@ fn compute_used_by(file: &OrganizationFile) -> BTreeMap<String, Vec<String>> {
     map
 }
 
+fn merged_entry(file: &OrganizationFile, tool: &Tool) -> ToolOrganization {
+    match file.tools.get(&tool.id) {
+        Some(existing) => {
+            let mut entry = existing.clone();
+            if entry.tags.is_empty() && !tool.tags.is_empty() {
+                entry.tags = tool.tags.clone();
+            }
+            if entry.notes.is_empty() && !tool.notes.is_empty() {
+                entry.notes = tool.notes.clone();
+            }
+            entry
+        }
+        None => ToolOrganization {
+            status: tool.status,
+            tags: tool.tags.clone(),
+            notes: tool.notes.clone(),
+            ..ToolOrganization::default()
+        },
+    }
+}
+
 fn build_view(
     file: OrganizationFile,
-    valid_ids: &BTreeSet<String>,
+    tools_list: &[Tool],
     error: Option<String>,
 ) -> OrganizationView {
     let used_by = compute_used_by(&file);
     let empty: Vec<String> = Vec::new();
+    let valid_ids: BTreeSet<String> = tools_list.iter().map(|t| t.id.clone()).collect();
     let mut tools = BTreeMap::new();
-    for tool_id in valid_ids {
-        let entry = file.tools.get(tool_id).cloned().unwrap_or_default();
-        let sources = used_by.get(tool_id).unwrap_or(&empty);
+    for tool in tools_list {
+        let entry = merged_entry(&file, tool);
+        let sources = used_by.get(&tool.id).unwrap_or(&empty);
         tools.insert(
-            tool_id.clone(),
-            ToolOrganizationView::from_entry(tool_id, &entry, sources),
+            tool.id.clone(),
+            ToolOrganizationView::from_entry(&tool.id, &entry, sources),
         );
     }
     let mut orphans = Vec::new();
@@ -827,16 +821,12 @@ fn build_view(
     }
 }
 
-/// Monta a visão da organização para as ferramentas válidas atuais; erros de leitura viram
-/// `OrganizationView::error` sem impedir o catálogo.
-pub fn organization_view(workspace_dir: &Path, valid_ids: &BTreeSet<String>) -> OrganizationView {
+/// Monta a visão da organização conciliando com `status`, `tags` e `notes` das fichas.
+/// Erros de leitura viram `OrganizationView::error` sem impedir o catálogo.
+pub fn organization_view(workspace_dir: &Path, tools: &[Tool]) -> OrganizationView {
     match load_organization(workspace_dir) {
-        Ok(file) => build_view(file, valid_ids, None),
-        Err(err) => build_view(
-            OrganizationFile::default(),
-            valid_ids,
-            Some(err.to_string()),
-        ),
+        Ok(file) => build_view(file, tools, None),
+        Err(err) => build_view(OrganizationFile::default(), tools, Some(err.to_string())),
     }
 }
 
@@ -932,9 +922,9 @@ impl HitBuilder {
     }
 }
 
-/// Busca em metadados, tags, página/pendências e documentação (`README.md`/`SKILL.md`).
+/// Busca em metadados (`id`, `name`, `type`, `description`, `category`, `link`, `notes`),
+/// tags, página de organização, pendências e documentação (`README.md`/`SKILL.md`).
 pub fn search_catalog(
-    tools_dir: &Path,
     workspace_dir: &Path,
     tools: &[Tool],
     query: &str,
@@ -947,7 +937,7 @@ pub fn search_catalog(
     let org = load_organization(workspace_dir).unwrap_or_default();
     let mut hits: Vec<SearchHit> = Vec::new();
     for tool in tools {
-        let entry = org.tools.get(&tool.id).cloned().unwrap_or_default();
+        let entry = merged_entry(&org, tool);
         if !include_archived && entry.status == ToolStatus::Archived {
             continue;
         }
@@ -955,31 +945,31 @@ pub fn search_catalog(
 
         let id_norm = normalize_search_text(&tool.id);
         let name_norm = normalize_search_text(&tool.name);
+        let type_norm = normalize_search_text(&format!(
+            "{} {}",
+            tool.tool_type.id(),
+            tool.tool_type.label()
+        ));
         let desc_norm = normalize_search_text(&tool.description);
         let category_norm = normalize_search_text(&tool.category);
-        let interfaces_norm = normalize_search_text(
-            &tool
-                .interfaces
-                .kinds()
-                .iter()
-                .map(|kind| match kind {
-                    crate::model::InterfaceKind::App => "app",
-                    crate::model::InterfaceKind::Cli => "cli",
-                    crate::model::InterfaceKind::Mcp => "mcp",
-                    crate::model::InterfaceKind::Skill => "skill",
-                })
-                .collect::<Vec<_>>()
-                .join(" "),
-        );
+        let link_str = tool.link.as_deref().unwrap_or("");
+        let link_norm = normalize_search_text(link_str);
+        let notes_norm = normalize_search_text(&tool.notes);
+
         let mut meta_score = 0u32;
         let mut meta_field = "metadados";
         for (field, value, weight) in [
             ("id", id_norm.as_str(), 40u32),
             ("nome", name_norm.as_str(), 35),
+            ("tipo", type_norm.as_str(), 20),
             ("descrição", desc_norm.as_str(), 12),
             ("categoria", category_norm.as_str(), 12),
-            ("interfaces", interfaces_norm.as_str(), 10),
+            ("link", link_norm.as_str(), 10),
+            ("notas", notes_norm.as_str(), 10),
         ] {
+            if value.is_empty() {
+                continue;
+            }
             if value == needle {
                 meta_score = meta_score.max(100 * weight / 40 + 50);
                 meta_field = field;
@@ -996,6 +986,9 @@ pub fn search_catalog(
                 "descrição" => Some(tool.description.clone()),
                 "id" => Some(tool.id.clone()),
                 "nome" => Some(tool.name.clone()),
+                "tipo" => Some(tool.tool_type.label().to_string()),
+                "link" => Some(link_str.to_string()),
+                "notas" => make_snippet(&tool.notes, &needle),
                 _ => None,
             };
             builder.consider(meta_score, SearchOrigin::Metadata, meta_field, snippet);
@@ -1032,7 +1025,7 @@ pub fn search_catalog(
             }
         }
 
-        if let Ok(doc) = crate::discovery::load_tool_doc(tools_dir, &tool.id) {
+        if let Ok(doc) = crate::discovery::read_doc(tool) {
             if normalize_search_text(&doc.content).contains(&needle) {
                 builder.consider(
                     10,
@@ -1098,8 +1091,8 @@ pub fn build_shortcut_argv(template: &[String], tool_dir: &Path) -> Vec<String> 
     out
 }
 
-/// Monta o comando resolvido para um atalho externo (mesmas regras de `argv[0]` de §5.1.1).
+/// Monta o comando resolvido para um atalho externo usando `tool_dir` (qualquer pasta).
 pub fn resolve_shortcut_command(tool_dir: &Path, template: &[String]) -> Result<ResolvedCommand> {
     let argv = build_shortcut_argv(template, tool_dir);
-    crate::execution::resolve_argv_for_tool(tool_dir, &argv, ".")
+    paths::resolve_command(tool_dir, &argv, None)
 }

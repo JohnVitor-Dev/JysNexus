@@ -1,17 +1,17 @@
-//! Testes de integração do Store SQLite (arquivo real, retenção, órfãos, logs).
+//! Testes de integração do Store SQLite v3 (arquivo real, retenção, órfãos, logs, ledger).
 
 use chrono::{Duration, SecondsFormat, Utc};
 use jysnexus_core::model::{
-    Agent, IntegrationKind, IntegrationRecord, LogStream, ResolvedCommand, RunLogEntry, RunRecord,
-    RunStatus,
+    ActionKind, Agent, IntegrationKind, IntegrationRecord, LogStream, ResolvedCommand, RunLogEntry,
+    RunRecord, RunStatus,
 };
-use jysnexus_core::state::{Store, DEFAULT_MAX_AGE_DAYS, DEFAULT_MAX_RUNS};
+use jysnexus_core::state::{Store, DEFAULT_MAX_AGE_DAYS, DEFAULT_MAX_RUNS, SCHEMA_VERSION};
 
 fn record(id: &str, tool_id: &str, started_at: &str) -> RunRecord {
     RunRecord {
         id: id.to_string(),
         tool_id: tool_id.to_string(),
-        tool_version: "0.1.0".to_string(),
+        action: ActionKind::Run,
         command: ResolvedCommand {
             program: "C:\\Python\\python.exe".to_string(),
             args: vec!["main.py".to_string()],
@@ -25,9 +25,10 @@ fn record(id: &str, tool_id: &str, started_at: &str) -> RunRecord {
 }
 
 #[test]
-fn constantes_de_retencao() {
+fn constantes_de_retencao_e_versao() {
     assert_eq!(DEFAULT_MAX_RUNS, 200);
     assert_eq!(DEFAULT_MAX_AGE_DAYS, 30);
+    assert_eq!(SCHEMA_VERSION, 3);
 }
 
 #[test]
@@ -37,8 +38,8 @@ fn arquivo_persiste_apos_reabrir_e_migra_uma_vez() {
     {
         let store = Store::open(&path).unwrap();
         store.set_preference("sidebar", "recolhida").unwrap();
-        store.approve("exemplo-cli", "abc123").unwrap();
         let mut run = record("r1", "exemplo-cli", "2026-01-01T00:00:00.000Z");
+        run.action = ActionKind::Install;
         store.insert_run(&run).unwrap();
         store
             .append_run_logs(&[
@@ -69,8 +70,8 @@ fn arquivo_persiste_apos_reabrir_e_migra_uma_vez() {
             store.get_preference("sidebar").unwrap().as_deref(),
             Some("recolhida")
         );
-        assert!(store.is_approved("exemplo-cli", "abc123").unwrap());
         let run = store.get_run("r1").unwrap().unwrap();
+        assert_eq!(run.action, ActionKind::Install);
         assert_eq!(run.status, RunStatus::Exited);
         assert_eq!(run.exit_code, Some(0));
         assert_eq!(run.ended_at.as_deref(), Some("2026-01-01T00:00:01.000Z"));
@@ -86,7 +87,6 @@ fn arquivo_persiste_apos_reabrir_e_migra_uma_vez() {
             "r1"
         );
     }
-    // Reabrir de novo não tenta recriar tabelas nem perde dados.
     let store = Store::open(&path).unwrap();
     assert_eq!(store.get_preferences().unwrap().len(), 1);
 }
@@ -116,7 +116,6 @@ fn orfaos_e_prune_com_cascata_de_logs() {
         ids.push(run.id);
     }
 
-    // Um run "running" de um processo morto.
     let orphan = record(
         "orfao",
         "tool-b",
@@ -128,20 +127,16 @@ fn orfaos_e_prune_com_cascata_de_logs() {
     assert_eq!(orphan.status, RunStatus::Interrupted);
     assert!(orphan.ended_at.is_some());
 
-    // Retenção de 30 dias remove os antigos (60..56 dias) e seus logs.
     let removed = store.prune(DEFAULT_MAX_RUNS, DEFAULT_MAX_AGE_DAYS).unwrap();
     assert_eq!(removed, 5);
     for id in &ids {
         assert!(store.get_run(id).unwrap().is_none(), "{id} deveria sumir");
         assert!(store.get_run_logs(id).unwrap().is_empty());
     }
-    // O órfão terminal (interrupted) permanece porque é recente e está dentro do limite.
     assert!(store.get_run("orfao").unwrap().is_some());
 
-    // Limite por quantidade com execuções recentes.
     let now = Utc::now();
     for i in 0..4 {
-        // Mais recentes que o órfão, para ficarem entre os 2 mais novos.
         let started = (now + Duration::minutes(i + 1)).to_rfc3339_opts(SecondsFormat::Millis, true);
         let mut run = record(&format!("novo-{i}"), "tool-a", &started);
         run.status = RunStatus::Failed;
@@ -150,7 +145,6 @@ fn orfaos_e_prune_com_cascata_de_logs() {
         store.insert_run(&run).unwrap();
     }
     let removed = store.prune(2, DEFAULT_MAX_AGE_DAYS).unwrap();
-    // "orfao" (tool-b) + 4 novos = 5 terminais; sobram os 2 mais recentes.
     assert_eq!(removed, 3);
     assert!(store.get_run("novo-2").unwrap().is_some());
     assert!(store.get_run("novo-3").unwrap().is_some());

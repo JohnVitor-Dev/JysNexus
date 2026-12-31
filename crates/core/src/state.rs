@@ -1,9 +1,9 @@
-//! Estado local em SQLite (T2): preferências, aprovações, histórico, logs e ledger de integrações.
+//! Estado local em SQLite (v3): preferências, histórico, logs, recentes e ledger de integrações.
 
 use crate::error::{CoreError, Result};
 use crate::model::{
-    Agent, IntegrationKind, IntegrationRecord, LogStream, RecentTool, ResolvedCommand, RunLogEntry,
-    RunRecord, RunStatus,
+    ActionKind, Agent, IntegrationKind, IntegrationRecord, LogStream, RecentTool, ResolvedCommand,
+    RunLogEntry, RunRecord, RunStatus,
 };
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -17,7 +17,7 @@ pub const DEFAULT_MAX_RUNS: usize = 200;
 /// Retenção padrão em dias.
 pub const DEFAULT_MAX_AGE_DAYS: i64 = 30;
 
-const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 /// Quantidade máxima de ferramentas recentes mantidas.
 pub const MAX_RECENT_TOOLS: usize = 12;
 
@@ -28,17 +28,10 @@ CREATE TABLE IF NOT EXISTS preferences (
     updated_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS tool_approvals (
-    tool_id TEXT NOT NULL,
-    fingerprint TEXT NOT NULL,
-    approved_at TEXT NOT NULL,
-    PRIMARY KEY (tool_id, fingerprint)
-);
-
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY,
     tool_id TEXT NOT NULL,
-    tool_version TEXT NOT NULL,
+    tool_version TEXT NOT NULL DEFAULT '',
     argv_json TEXT NOT NULL,
     cwd TEXT NOT NULL,
     status TEXT NOT NULL,
@@ -79,12 +72,16 @@ CREATE TABLE IF NOT EXISTS recent_tools (
 CREATE INDEX IF NOT EXISTS idx_recent_tools_opened_at ON recent_tools(opened_at);
 "#;
 
+const SCHEMA_V3: &str = r#"
+DROP TABLE IF EXISTS tool_approvals;
+"#;
+
 /// Timestamp UTC em RFC 3339 com milissegundos, usado em todo o estado local.
 pub(crate) fn now_timestamp() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// Conexão SQLite do app. T2 substitui a representação interna mantendo esta API pública.
+/// Conexão SQLite do app.
 pub struct Store {
     conn: Mutex<Connection>,
 }
@@ -135,6 +132,14 @@ impl Store {
             if version < 2 {
                 tx.execute_batch(SCHEMA_V2)?;
             }
+            if version < 3 {
+                tx.execute_batch(SCHEMA_V3)?;
+                if !table_has_column(&tx, "runs", "action")? {
+                    tx.execute_batch(
+                        "ALTER TABLE runs ADD COLUMN action TEXT NOT NULL DEFAULT 'run';",
+                    )?;
+                }
+            }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -183,7 +188,7 @@ impl Store {
         Ok(())
     }
 
-    // --- Recentes (organização: somente isto fica no SQLite) ---
+    // --- Recentes ---
 
     pub fn mark_recent_tool(&self, tool_id: &str) -> Result<()> {
         let conn = self.lock();
@@ -222,28 +227,6 @@ impl Store {
         Ok(out)
     }
 
-    // --- Aprovações ---
-
-    pub fn is_approved(&self, tool_id: &str, fingerprint: &str) -> Result<bool> {
-        let conn = self.lock();
-        let exists: i64 = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM tool_approvals WHERE tool_id = ?1 AND fingerprint = ?2)",
-            params![tool_id, fingerprint],
-            |row| row.get(0),
-        )?;
-        Ok(exists != 0)
-    }
-
-    pub fn approve(&self, tool_id: &str, fingerprint: &str) -> Result<()> {
-        let conn = self.lock();
-        conn.execute(
-            "INSERT INTO tool_approvals (tool_id, fingerprint, approved_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT(tool_id, fingerprint) DO UPDATE SET approved_at = excluded.approved_at",
-            params![tool_id, fingerprint, now_timestamp()],
-        )?;
-        Ok(())
-    }
-
     // --- Execuções e logs ---
 
     pub fn insert_run(&self, run: &RunRecord) -> Result<()> {
@@ -251,12 +234,12 @@ impl Store {
         let conn = self.lock();
         conn.execute(
             "INSERT INTO runs
-             (id, tool_id, tool_version, argv_json, cwd, status, exit_code, started_at, ended_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             (id, tool_id, tool_version, action, argv_json, cwd, status, exit_code, started_at, ended_at)
+             VALUES (?1, ?2, '', ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 run.id,
                 run.tool_id,
-                run.tool_version,
+                run.action.as_str(),
                 argv_json,
                 run.command.cwd,
                 run.status.as_str(),
@@ -274,7 +257,7 @@ impl Store {
         conn.execute(
             "UPDATE runs SET
                 tool_id = ?2,
-                tool_version = ?3,
+                action = ?3,
                 argv_json = ?4,
                 cwd = ?5,
                 status = ?6,
@@ -285,7 +268,7 @@ impl Store {
             params![
                 run.id,
                 run.tool_id,
-                run.tool_version,
+                run.action.as_str(),
                 argv_json,
                 run.command.cwd,
                 run.status.as_str(),
@@ -301,7 +284,7 @@ impl Store {
         let conn = self.lock();
         let raw = conn
             .query_row(
-                "SELECT id, tool_id, tool_version, argv_json, cwd, status, exit_code, started_at, ended_at
+                "SELECT id, tool_id, action, argv_json, cwd, status, exit_code, started_at, ended_at
                  FROM runs WHERE id = ?1",
                 params![run_id],
                 |row| {
@@ -329,7 +312,7 @@ impl Store {
         let conn = self.lock();
         let raw = conn
             .query_row(
-                "SELECT id, tool_id, tool_version, argv_json, cwd, status, exit_code, started_at, ended_at
+                "SELECT id, tool_id, action, argv_json, cwd, status, exit_code, started_at, ended_at
                  FROM runs WHERE tool_id = ?1
                  ORDER BY started_at DESC, rowid DESC LIMIT 1",
                 params![tool_id],
@@ -474,7 +457,7 @@ impl Store {
         Ok(to_delete.len())
     }
 
-    // --- Ledger de integrações (usado por T3) ---
+    // --- Ledger de integrações ---
 
     pub fn get_integration(
         &self,
@@ -570,6 +553,17 @@ impl Store {
     }
 }
 
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    for row in rows {
+        if row? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 type RunTuple = (
     String,
     String,
@@ -583,8 +577,9 @@ type RunTuple = (
 );
 
 fn run_from_tuple(tuple: RunTuple) -> Result<RunRecord> {
-    let (id, tool_id, tool_version, argv_json, cwd, status_str, exit_code, started_at, ended_at) =
+    let (id, tool_id, action_str, argv_json, cwd, status_str, exit_code, started_at, ended_at) =
         tuple;
+    let action = ActionKind::parse(&action_str).unwrap_or(ActionKind::Run);
     let status = RunStatus::parse(&status_str).ok_or_else(|| {
         CoreError::State(format!(
             "status de execução inválido no banco: {status_str}"
@@ -607,7 +602,7 @@ fn run_from_tuple(tuple: RunTuple) -> Result<RunRecord> {
     Ok(RunRecord {
         id,
         tool_id,
-        tool_version,
+        action,
         command,
         status,
         exit_code,
@@ -661,7 +656,7 @@ mod tests {
         RunRecord {
             id: id.to_string(),
             tool_id: tool_id.to_string(),
-            tool_version: "0.1.0".to_string(),
+            action: ActionKind::Run,
             command: ResolvedCommand {
                 program: "C:\\Python\\python.exe".to_string(),
                 args: vec!["main.py".to_string(), "--x".to_string()],
@@ -692,20 +687,7 @@ mod tests {
     }
 
     #[test]
-    fn aprovacoes_sao_por_tool_e_fingerprint() {
-        let store = Store::open_in_memory().unwrap();
-        assert!(!store.is_approved("a", "fp1").unwrap());
-        store.approve("a", "fp1").unwrap();
-        assert!(store.is_approved("a", "fp1").unwrap());
-        assert!(!store.is_approved("a", "fp2").unwrap());
-        assert!(!store.is_approved("b", "fp1").unwrap());
-        store.approve("a", "fp2").unwrap();
-        assert!(store.is_approved("a", "fp1").unwrap());
-        assert!(store.is_approved("a", "fp2").unwrap());
-    }
-
-    #[test]
-    fn prgamas_e_versao_do_banco() {
+    fn pragmas_versao_3_e_remocao_de_tool_approvals() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sub").join("jysnexus.db");
         let store = Store::open(&path).unwrap();
@@ -716,32 +698,79 @@ mod tests {
             .query_row("PRAGMA journal_mode", [], |r| r.get(0))
             .unwrap();
         assert_eq!(mode.to_ascii_lowercase(), "wal");
-        let fk: i64 = conn
-            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
-            .unwrap();
-        // A conexão de teste é nova; o PRAGMA é por conexão. Confere a versão migrada.
-        let _ = fk;
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
         let tables: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN
-                 ('preferences','tool_approvals','runs','run_logs','integrations','recent_tools')",
+                 ('preferences','runs','run_logs','integrations','recent_tools')",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(tables, 6);
+        assert_eq!(tables, 5);
+        let approvals: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='tool_approvals'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(approvals, 0);
+    }
+
+    #[test]
+    fn migracao_v2_para_v3_remove_tool_approvals_e_preserva_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy_v2.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+                 CREATE TABLE tool_approvals (tool_id TEXT NOT NULL, fingerprint TEXT NOT NULL, approved_at TEXT NOT NULL, PRIMARY KEY (tool_id, fingerprint));
+                 CREATE TABLE runs (id TEXT PRIMARY KEY, tool_id TEXT NOT NULL, tool_version TEXT NOT NULL, argv_json TEXT NOT NULL, cwd TEXT NOT NULL, status TEXT NOT NULL, exit_code INTEGER, started_at TEXT NOT NULL, ended_at TEXT);
+                 CREATE TABLE run_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, seq INTEGER NOT NULL, stream TEXT NOT NULL, text TEXT NOT NULL, ts TEXT NOT NULL);
+                 CREATE TABLE integrations (agent TEXT NOT NULL, kind TEXT NOT NULL, tool_id TEXT NOT NULL, target_path TEXT NOT NULL, entry_key TEXT NOT NULL, installed_fingerprint TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (agent, kind, tool_id));
+                 CREATE TABLE recent_tools (tool_id TEXT PRIMARY KEY, opened_at TEXT NOT NULL);
+                 INSERT INTO tool_approvals VALUES ('a', 'fp', '2026-01-01T00:00:00.000Z');
+                 INSERT INTO runs VALUES ('old-1', 'a', '1.0.0', '{\"program\":\"python\",\"args\":[\"main.py\"],\"cwd\":\".\"}', '.', 'exited', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:01.000Z');
+                 PRAGMA user_version = 2;",
+            )
+            .unwrap();
+        }
+
+        let store = Store::open(&path).unwrap();
+        let old = store.get_run("old-1").unwrap().unwrap();
+        assert_eq!(old.tool_id, "a");
+        assert_eq!(old.action, ActionKind::Run);
+        assert_eq!(old.status, RunStatus::Exited);
+        drop(store);
+
+        let conn = Connection::open(&path).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 3);
+        let approvals: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='tool_approvals'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(approvals, 0);
     }
 
     #[test]
     fn historico_e_logs_ordenados_e_latest() {
         let store = Store::open_in_memory().unwrap();
         let mut r1 = sample_run("r1", "tool-a", "2026-01-01T00:00:00.000Z");
+        r1.action = ActionKind::Install;
         store.insert_run(&r1).unwrap();
         let mut r2 = sample_run("r2", "tool-a", "2026-01-02T00:00:00.000Z");
+        r2.action = ActionKind::Open;
         r2.status = RunStatus::Exited;
         r2.exit_code = Some(0);
         r2.ended_at = Some("2026-01-02T00:00:01.000Z".into());
@@ -749,6 +778,10 @@ mod tests {
         assert_eq!(
             store.latest_run_for_tool("tool-a").unwrap().unwrap().id,
             "r2"
+        );
+        assert_eq!(
+            store.latest_run_for_tool("tool-a").unwrap().unwrap().action,
+            ActionKind::Open
         );
         assert_eq!(store.latest_run_for_tool("nada").unwrap(), None);
 
@@ -794,6 +827,7 @@ mod tests {
         store.update_run(&r1).unwrap();
         let got = store.get_run("r1").unwrap().unwrap();
         assert_eq!(got.status, RunStatus::Exited);
+        assert_eq!(got.action, ActionKind::Install);
     }
 
     #[test]
@@ -841,7 +875,6 @@ mod tests {
                 }])
                 .unwrap();
         }
-        // running antigo nunca é removido
         let old_running = sample_run(
             "running",
             "t",
@@ -849,7 +882,6 @@ mod tests {
         );
         store.insert_run(&old_running).unwrap();
 
-        // mantém as 2 mais recentes entre as terminais
         let removed = store.prune(2, 365).unwrap();
         assert_eq!(removed, 3);
         assert!(store.get_run("r0").unwrap().is_some());
@@ -861,7 +893,6 @@ mod tests {
         assert!(store.get_run_logs("r4").unwrap().is_empty());
         assert_eq!(store.get_run_logs("r0").unwrap().len(), 1);
 
-        // por idade: 30 dias remove r0/r1 (5 e 6 dias? não; usa idade maior)
         let removed_old = store.prune(10, 3).unwrap();
         assert_eq!(removed_old, 2);
         assert!(store.get_run("r0").unwrap().is_none());
@@ -924,7 +955,6 @@ mod tests {
             .unwrap()
             .is_none());
         assert_eq!(store.list_integrations().unwrap().len(), 1);
-        // apagar inexistente é idempotente
         store
             .delete_integration(Agent::Opencode, IntegrationKind::Mcp, "exemplo-cli")
             .unwrap();

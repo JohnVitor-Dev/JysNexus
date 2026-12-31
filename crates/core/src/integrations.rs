@@ -1,13 +1,10 @@
-//! Integrações com agentes (T3): MCP e skills para OpenCode e GitHub Copilot.
-//! Contrato: `docs/arquitetura.md` §8.
+//! Integrações com agentes: MCP (merge seguro JSON/JSONC) e skills (link/junction ou cópia).
+//! Contrato: `docs/arquitetura.md` §6.
 
 use crate::error::{CoreError, Result};
-use crate::execution::resolve_tool_command;
 use crate::model::{
-    ActivationState, ActivationStatus, Agent, IntegrationKind, IntegrationRecord, ResolvedCommand,
-    Tool, UserType,
+    ActivationState, ActivationStatus, Agent, IntegrationKind, IntegrationRecord, Tool, ToolType,
 };
-use crate::paths;
 use crate::state::{now_timestamp, Store};
 use jsonc_parser::ast::{Object as AstObject, ObjectProp, Value as AstValue};
 use jsonc_parser::common::Ranged;
@@ -18,8 +15,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-// Candidatos de configuração do OpenCode, em ordem de prioridade. Os caminhos são montados
-// com `Path::join` para manter separadores nativos consistentes no ledger.
+// Candidatos de configuração do OpenCode, em ordem de prioridade.
 const OPENCODE_CONFIG_CANDIDATES: [[&str; 2]; 4] = [
     [".opencode", "opencode.jsonc"],
     [".opencode", "opencode.json"],
@@ -31,13 +27,10 @@ const OPENCODE_CONFIG_CANDIDATES: [[&str; 2]; 4] = [
 // API pública
 // ---------------------------------------------------------------------------
 
-/// Lista o estado das 4 combinações agente × recurso para a ferramenta.
+/// Lista o estado das 4 combinações agente × recurso (MCP e Skill) para a ferramenta.
 ///
 /// Sempre retorna todas as combinações na ordem `Agent::ALL` × `IntegrationKind::ALL`.
-/// Ferramentas sem o usuário `agent` ou sem a interface correspondente resultam em
-/// `inactive` com `interface_available = false`; comandos/entradas de skill ausentes
-/// resultam em `error` com `interface_available = false`. Configurações malformadas
-/// resultam em `error` (nunca em pânico e nunca sobrescritas).
+/// Configurações malformadas resultam em `ActivationState::Error` (nunca em pânico).
 pub fn list_activations(
     store: &Store,
     workspace_dir: &Path,
@@ -54,77 +47,135 @@ pub fn list_activations(
     Ok(out)
 }
 
-/// Ativa/atualiza ou desativa uma integração seguindo o merge seguro com ledger.
-///
-/// Requer `agent` em `tool.users`, interface correspondente e (para MCP) comando resolvido
-/// para o SO atual. Nunca sobrescreve configuração alheia ou modificada.
-pub fn set_activation(
+/// Aplica a configuração MCP de `actions.mcp.config` no arquivo do agente com merge seguro.
+/// Nunca sobrescreve entrada que não pertença ao JysNexus ou que tenha sido modificada.
+pub fn apply_mcp_config(
     store: &Store,
     workspace_dir: &Path,
     tool: &Tool,
     agent: Agent,
-    kind: IntegrationKind,
-    enabled: bool,
 ) -> Result<ActivationStatus> {
-    if !tool.users.contains(&UserType::Agent) {
+    let desired = mcp_config_object(tool).ok_or_else(|| {
+        CoreError::ActivationNotAllowed(format!(
+            "a ferramenta {} não declara actions.mcp.config como objeto JSON",
+            tool.id
+        ))
+    })?;
+    let workspace = workspace_root(workspace_dir);
+    let (path, entry_key, segments) = mcp_config_location(&workspace, agent, tool);
+    enable_mcp(store, tool, agent, &path, &entry_key, &segments, desired)?;
+    let ctx = build_context(&workspace, tool, agent, IntegrationKind::Mcp);
+    status_from_context(store, &ctx, tool)
+}
+
+/// Remove a configuração MCP do agente somente se o ledger comprovar que é nossa.
+pub fn remove_mcp_config(
+    store: &Store,
+    workspace_dir: &Path,
+    tool: &Tool,
+    agent: Agent,
+) -> Result<ActivationStatus> {
+    let workspace = workspace_root(workspace_dir);
+    let (path, entry_key, segments) = mcp_config_location(&workspace, agent, tool);
+    disable_mcp(store, tool, agent, &path, &entry_key, &segments)?;
+    let ctx = build_context(&workspace, tool, agent, IntegrationKind::Mcp);
+    status_from_context(store, &ctx, tool)
+}
+
+/// Instala a skill como link (symlink no Unix / junction no Windows) na pasta do agente.
+/// Nunca sobrescreve caminho existente alheio e registra propriedade no ledger.
+pub fn install_skill(
+    store: &Store,
+    workspace_dir: &Path,
+    tool: &Tool,
+    agent: Agent,
+) -> Result<ActivationStatus> {
+    if !tool_supports_skill(tool) {
         return Err(CoreError::ActivationNotAllowed(format!(
-            "a ferramenta {} não declara o usuário \"agent\"",
+            "a ferramenta {} não é uma skill nem declara actions.skill",
             tool.id
         )));
     }
-    let has_interface = match kind {
-        IntegrationKind::Mcp => tool.interfaces.mcp.is_some(),
-        IntegrationKind::Skill => tool.interfaces.skill.is_some(),
-    };
-    if !has_interface {
+    let target_dir = skill_target_dir(tool).map_err(CoreError::ActivationNotAllowed)?;
+    let desired_fp = fingerprint_path(&target_dir);
+    let workspace = workspace_root(workspace_dir);
+    let (link_path, target_path, rel_key) = skill_location(&workspace, agent, tool);
+    enable_skill(
+        store,
+        tool,
+        agent,
+        &target_dir,
+        &desired_fp,
+        &link_path,
+        &target_path,
+        &rel_key,
+    )?;
+    let ctx = build_context(&workspace, tool, agent, IntegrationKind::Skill);
+    status_from_context(store, &ctx, tool)
+}
+
+/// Copia recursivamente os arquivos de `tool.dir` para `target_dir/<id>`, ignorando `.git`.
+///
+/// Recusa com `IntegrationConflict` se o destino já existir, sem nunca sobrescrever nada alheio.
+/// Retorna o caminho final criado.
+pub fn copy_skill(tool: &Tool, target_dir: &Path) -> Result<String> {
+    if !tool_supports_skill(tool) {
         return Err(CoreError::ActivationNotAllowed(format!(
-            "a ferramenta {} não oferece a interface {}",
-            tool.id,
-            kind.id()
+            "a ferramenta {} não é uma skill nem declara actions.skill",
+            tool.id
         )));
     }
+    if !tool.dir.is_dir() {
+        return Err(CoreError::ActivationNotAllowed(format!(
+            "pasta da ferramenta {} não encontrada: {}",
+            tool.id,
+            tool.dir.display()
+        )));
+    }
+    let dest = target_dir.join(&tool.id);
+    if dest.exists() || fs::symlink_metadata(&dest).is_ok() {
+        return Err(CoreError::IntegrationConflict(format!(
+            "o destino {} já existe; nada foi sobrescrito",
+            dest.display()
+        )));
+    }
+    fs::create_dir_all(target_dir)?;
+    copy_dir_recursive(&tool.dir, &dest)?;
+    Ok(dest.to_string_lossy().into_owned())
+}
 
+/// Remove o link/junction da skill somente se o ledger comprovar que foi criado pelo JysNexus.
+pub fn remove_skill(
+    store: &Store,
+    workspace_dir: &Path,
+    tool: &Tool,
+    agent: Agent,
+) -> Result<ActivationStatus> {
     let workspace = workspace_root(workspace_dir);
+    let (link_path, target_path, rel_key) = skill_location(&workspace, agent, tool);
+    disable_skill(store, tool, agent, &link_path, &target_path, &rel_key)?;
+    let ctx = build_context(&workspace, tool, agent, IntegrationKind::Skill);
+    status_from_context(store, &ctx, tool)
+}
 
-    if enabled {
-        match kind {
-            IntegrationKind::Mcp => {
-                let (path, entry_key, segments) = mcp_config_location(&workspace, agent, tool);
-                let command = resolve_tool_command(tool, true)?;
-                let desired = mcp_entry(agent, &command);
-                enable_mcp(store, tool, agent, &path, &entry_key, &segments, &desired)?;
-            }
-            IntegrationKind::Skill => {
-                let target_dir = skill_target_dir(tool).map_err(CoreError::ActivationNotAllowed)?;
-                let desired_fp = fingerprint_path(&target_dir);
-                let (link_path, target_path, rel_key) = skill_location(&workspace, agent, tool);
-                enable_skill(
-                    store,
-                    tool,
-                    agent,
-                    &target_dir,
-                    &desired_fp,
-                    &link_path,
-                    &target_path,
-                    &rel_key,
-                )?;
-            }
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == ".git" {
+            continue;
         }
-    } else {
-        match kind {
-            IntegrationKind::Mcp => {
-                let (path, entry_key, segments) = mcp_config_location(&workspace, agent, tool);
-                disable_mcp(store, tool, agent, &path, &entry_key, &segments)?;
-            }
-            IntegrationKind::Skill => {
-                let (link_path, target_path, rel_key) = skill_location(&workspace, agent, tool);
-                disable_skill(store, tool, agent, &link_path, &target_path, &rel_key)?;
-            }
+        let src_path = entry.path();
+        let dst_path = dst.join(&name);
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            copy_dir_recursive(&src_path, &dst_path)?;
+        } else if file_type.is_file() {
+            fs::copy(&src_path, &dst_path)?;
         }
     }
-
-    let ctx = build_context(&workspace, tool, agent, kind);
-    status_from_context(store, &ctx, tool)
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -162,13 +213,56 @@ fn opencode_config_path(workspace: &Path) -> PathBuf {
     workspace.join(".opencode").join("opencode.json")
 }
 
+fn mcp_server_name(tool: &Tool) -> String {
+    tool.actions
+        .mcp
+        .as_ref()
+        .and_then(|mcp| mcp.server_name.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| tool.id.clone())
+}
+
+fn mcp_config_object(tool: &Tool) -> Option<&Value> {
+    tool.actions
+        .mcp
+        .as_ref()
+        .and_then(|mcp| mcp.config.as_ref())
+        .filter(|val| val.is_object())
+}
+
+fn mcp_snippet(tool: &Tool, agent: Agent) -> Option<String> {
+    let config = mcp_config_object(tool)?;
+    let name = mcp_server_name(tool);
+    let wrapper = match agent {
+        Agent::Opencode => serde_json::json!({
+            "mcp": {
+                "servers": {
+                    name: config
+                }
+            }
+        }),
+        Agent::Copilot => serde_json::json!({
+            "mcpServers": {
+                name: config
+            }
+        }),
+    };
+    serde_json::to_string_pretty(&wrapper).ok()
+}
+
+fn tool_supports_skill(tool: &Tool) -> bool {
+    tool.tool_type == ToolType::Skill || tool.actions.skill.is_some()
+}
+
 /// Devolve `(caminho do config, entry_key, segmentos até a entrada)`.
 fn mcp_config_location(
     workspace: &Path,
     agent: Agent,
     tool: &Tool,
 ) -> (PathBuf, String, Vec<String>) {
-    let name = format!("jysnexus-{}", tool.id);
+    let name = mcp_server_name(tool);
     match agent {
         Agent::Opencode => {
             let path = opencode_config_path(workspace);
@@ -206,12 +300,12 @@ struct Context {
     kind: IntegrationKind,
     target_path: String,
     entry_key: String,
-    command: Option<ResolvedCommand>,
+    snippet: Option<String>,
     desired_mcp: Option<Value>,
     desired_skill_fp: Option<String>,
     link_path: Option<PathBuf>,
     config_segments: Vec<String>,
-    interface_available: bool,
+    available: bool,
     precondition_error: Option<String>,
     precondition_state: ActivationState,
 }
@@ -225,38 +319,25 @@ fn build_context(workspace: &Path, tool: &Tool, agent: Agent, kind: IntegrationK
                 kind,
                 target_path: path_string(&path),
                 entry_key,
-                command: None,
+                snippet: mcp_snippet(tool, agent),
                 desired_mcp: None,
                 desired_skill_fp: None,
                 link_path: None,
                 config_segments,
-                interface_available: false,
+                available: false,
                 precondition_error: None,
                 precondition_state: ActivationState::Inactive,
             };
-            if !tool.users.contains(&UserType::Agent) {
-                ctx.precondition_error = Some(format!(
-                    "a ferramenta {} não declara o usuário \"agent\"",
-                    tool.id
-                ));
-                return ctx;
-            }
-            if tool.interfaces.mcp.is_none() {
-                ctx.precondition_error = Some(format!(
-                    "a ferramenta {} não oferece a interface mcp",
-                    tool.id
-                ));
-                return ctx;
-            }
-            match resolve_tool_command(tool, true) {
-                Ok(command) => {
-                    ctx.interface_available = true;
-                    ctx.desired_mcp = Some(mcp_entry(agent, &command));
-                    ctx.command = Some(command);
+            match mcp_config_object(tool) {
+                Some(config) => {
+                    ctx.available = true;
+                    ctx.desired_mcp = Some(config.clone());
                 }
-                Err(err) => {
-                    ctx.precondition_state = ActivationState::Error;
-                    ctx.precondition_error = Some(format!("comando MCP indisponível: {err}"));
+                None => {
+                    ctx.precondition_error = Some(format!(
+                        "a ferramenta {} não declara actions.mcp.config",
+                        tool.id
+                    ));
                 }
             }
             ctx
@@ -268,32 +349,25 @@ fn build_context(workspace: &Path, tool: &Tool, agent: Agent, kind: IntegrationK
                 kind,
                 target_path,
                 entry_key,
-                command: None,
+                snippet: None,
                 desired_mcp: None,
                 desired_skill_fp: None,
                 link_path: Some(link_path),
                 config_segments: Vec::new(),
-                interface_available: false,
+                available: false,
                 precondition_error: None,
                 precondition_state: ActivationState::Inactive,
             };
-            if !tool.users.contains(&UserType::Agent) {
+            if !tool_supports_skill(tool) {
                 ctx.precondition_error = Some(format!(
-                    "a ferramenta {} não declara o usuário \"agent\"",
-                    tool.id
-                ));
-                return ctx;
-            }
-            if tool.interfaces.skill.is_none() {
-                ctx.precondition_error = Some(format!(
-                    "a ferramenta {} não oferece a interface skill",
+                    "a ferramenta {} não oferece skill",
                     tool.id
                 ));
                 return ctx;
             }
             match skill_target_dir(tool) {
                 Ok(target_dir) => {
-                    ctx.interface_available = true;
+                    ctx.available = true;
                     ctx.desired_skill_fp = Some(fingerprint_path(&target_dir));
                 }
                 Err(msg) => {
@@ -307,53 +381,15 @@ fn build_context(workspace: &Path, tool: &Tool, agent: Agent, kind: IntegrationK
 }
 
 fn skill_target_dir(tool: &Tool) -> std::result::Result<PathBuf, String> {
-    let skill = tool
-        .interfaces
-        .skill
-        .as_ref()
-        .ok_or_else(|| format!("a ferramenta {} não oferece a interface skill", tool.id))?;
-    let entry = paths::safe_join_within(&tool.dir, &skill.entry, false).map_err(|err| {
-        format!(
-            "entrada de skill {:?} ausente ou inválida na ferramenta {}: {err}",
-            skill.entry, tool.id
-        )
-    })?;
-    if !entry.is_file() {
+    if !tool.dir.is_dir() {
         return Err(format!(
-            "entrada de skill {:?} não é um arquivo na ferramenta {}",
-            skill.entry, tool.id
+            "pasta da ferramenta {} não encontrada: {}",
+            tool.id,
+            tool.dir.display()
         ));
     }
     dunce::canonicalize(&tool.dir)
         .map_err(|err| format!("pasta da ferramenta {} inacessível: {err}", tool.id))
-}
-
-fn mcp_entry(agent: Agent, command: &ResolvedCommand) -> Value {
-    let mut map = Map::new();
-    match agent {
-        Agent::Opencode => {
-            map.insert("type".into(), Value::String("local".into()));
-            map.insert(
-                "command".into(),
-                Value::Array(command.argv().into_iter().map(Value::String).collect()),
-            );
-            map.insert("cwd".into(), Value::String(command.cwd.clone()));
-        }
-        Agent::Copilot => {
-            map.insert("type".into(), Value::String("local".into()));
-            map.insert("command".into(), Value::String(command.program.clone()));
-            map.insert(
-                "args".into(),
-                Value::Array(command.args.iter().cloned().map(Value::String).collect()),
-            );
-            map.insert("cwd".into(), Value::String(command.cwd.clone()));
-            map.insert(
-                "tools".into(),
-                Value::Array(vec![Value::String("*".into())]),
-            );
-        }
-    }
-    Value::Object(map)
 }
 
 // ---------------------------------------------------------------------------
@@ -365,11 +401,11 @@ fn status_from_context(store: &Store, ctx: &Context, tool: &Tool) -> Result<Acti
         agent: ctx.agent,
         kind: ctx.kind,
         state: ActivationState::Inactive,
-        interface_available: ctx.interface_available,
+        available: ctx.available,
         message: None,
         target_path: Some(ctx.target_path.clone()),
         entry_key: Some(ctx.entry_key.clone()),
-        command: ctx.command.clone(),
+        snippet: ctx.snippet.clone(),
     };
 
     if let Some(message) = &ctx.precondition_error {
@@ -403,7 +439,7 @@ fn inspect_mcp_status(
             status.state = ActivationState::Inactive;
             if matching_ledger.is_some() {
                 status.message = Some(
-                    "configuração não existe mais; o ledger será limpo ao ativar ou desativar"
+                    "configuração não existe mais; o ledger será limpo ao aplicar ou remover"
                         .into(),
                 );
             }
@@ -429,8 +465,7 @@ fn inspect_mcp_status(
         status.state = ActivationState::Inactive;
         if matching_ledger.is_some() {
             status.message = Some(
-                "entrada ausente na configuração; o ledger será limpo ao ativar ou desativar"
-                    .into(),
+                "entrada ausente na configuração; o ledger será limpo ao aplicar ou remover".into(),
             );
         }
         return Ok(());
@@ -447,7 +482,7 @@ fn inspect_mcp_status(
     let current_fp = fingerprint_json(&current);
     let Some(desired) = ctx.desired_mcp.as_ref() else {
         status.state = ActivationState::Error;
-        status.message = Some("contexto MCP sem comando resolvido".into());
+        status.message = Some("contexto MCP sem configuração".into());
         return Ok(());
     };
 
@@ -460,14 +495,14 @@ fn inspect_mcp_status(
         Some(rec) if rec.installed_fingerprint == current_fp => {
             status.state = ActivationState::Modified;
             status.message = Some(
-                "entrada instalada pelo JysNexus está desatualizada em relação ao manifesto atual; reative para atualizar"
+                "entrada instalada pelo JysNexus está desatualizada em relação à ficha atual; aplique novamente para atualizar"
                     .into(),
             );
         }
         Some(_) => {
             status.state = ActivationState::Modified;
             status.message = Some(
-                "entrada foi modificada após a instalação; reative ou desative após resolver manualmente"
+                "entrada foi modificada após a instalação; remova ou resolva manualmente antes de aplicar"
                     .into(),
             );
         }
@@ -510,7 +545,7 @@ fn inspect_skill_status(
             status.state = ActivationState::Inactive;
             if matching_ledger.is_some() {
                 status.message =
-                    Some("link ausente; o ledger será limpo ao ativar ou desativar".into());
+                    Some("link ausente; o ledger será limpo ao instalar ou remover".into());
             }
         }
         Ok(LinkInspect::Link { fingerprint, .. }) => {
@@ -521,14 +556,14 @@ fn inspect_skill_status(
                     Some(rec) if &rec.installed_fingerprint == &fingerprint => {
                         status.state = ActivationState::Modified;
                         status.message = Some(
-                            "link instalado pelo JysNexus aponta para destino diferente do atual; reative para atualizar"
+                            "link instalado pelo JysNexus aponta para destino diferente do atual; instale novamente para atualizar"
                                 .into(),
                         );
                     }
                     Some(_) => {
                         status.state = ActivationState::Modified;
                         status.message = Some(
-                            "link foi modificado após a instalação; reative ou desative após resolver manualmente"
+                            "link foi modificado após a instalação; resolva manualmente antes de remover"
                                 .into(),
                         );
                     }
@@ -981,8 +1016,6 @@ fn remove_dir_link(link: &Path) -> Result<()> {
                         format!("falha ao remover junction {}: {err}", link.display()),
                     ))
                 })?;
-                // `FSCTL_DELETE_REPARSE_POINT` transforma o junction em um diretório vazio;
-                // removemos apenas essa pasta vazia (nunca o destino da ferramenta).
                 fs::remove_dir(link).map_err(|err| {
                     CoreError::Io(io::Error::new(
                         err.kind(),
@@ -994,7 +1027,6 @@ fn remove_dir_link(link: &Path) -> Result<()> {
                 })
             }
             _ => {
-                // Symlink criado externamente: remove somente o link, nunca o destino.
                 if let Ok(meta) = fs::symlink_metadata(link) {
                     if meta.file_type().is_symlink() {
                         return fs::remove_dir(link)
@@ -1048,8 +1080,6 @@ fn inspect_link(link: &Path) -> Result<LinkInspect> {
                     fingerprint,
                 });
             }
-            // Caminho comum (não é reparse point) ou erro ao consultar o reparse point:
-            // segue para a checagem de symlink/pasta comum.
             Ok(false) | Err(_) => {}
         }
         if meta.file_type().is_symlink() {
@@ -1066,7 +1096,6 @@ fn inspect_link(link: &Path) -> Result<LinkInspect> {
 
     #[cfg(not(windows))]
     {
-        let _ = meta;
         if meta.file_type().is_symlink() {
             let target = fs::read_link(link).map_err(CoreError::Io)?;
             let resolved = resolve_link_target(link, &target);

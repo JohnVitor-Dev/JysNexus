@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use jysnexus_core::discovery::scan_tools;
+use jysnexus_core::discovery::scan_catalog;
 use jysnexus_core::model::{IssueSeverity, Tool};
 use jysnexus_core::state::Store;
 use serde_json::{json, Map, Value};
@@ -11,6 +11,7 @@ pub struct Fixture {
     pub _tmp: tempfile::TempDir,
     pub workspace: PathBuf,
     pub tools_dir: PathBuf,
+    pub data_dir: PathBuf,
     pub store: Store,
 }
 
@@ -25,10 +26,12 @@ impl Fixture {
         let store = Store::open(&data_dir.join("jysnexus.db")).unwrap();
         let workspace = dunce::canonicalize(&workspace).unwrap();
         let tools_dir = dunce::canonicalize(&tools_dir).unwrap();
+        let data_dir = dunce::canonicalize(&data_dir).unwrap();
         Self {
             _tmp: tmp,
             workspace,
             tools_dir,
+            data_dir,
             store,
         }
     }
@@ -37,12 +40,12 @@ impl Fixture {
         self.tools_dir.join(id)
     }
 
-    pub fn write_tool(&self, id: &str, manifest: &Value, files: &[(&str, &str)]) -> Tool {
+    pub fn write_tool(&self, id: &str, card: &Value, files: &[(&str, &str)]) -> Tool {
         let dir = self.tool_dir(id);
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join("jys.json"),
-            serde_json::to_vec_pretty(manifest).unwrap(),
+            serde_json::to_vec_pretty(card).unwrap(),
         )
         .unwrap();
         for (relative, content) in files {
@@ -56,13 +59,10 @@ impl Fixture {
     }
 
     pub fn tool(&self, id: &str) -> Tool {
-        let snapshot = scan_tools(&self.tools_dir);
+        let snapshot = scan_catalog(&self.tools_dir, &self.data_dir);
         for issue in &snapshot.issues {
             if issue.tool_id.as_deref() == Some(id) && issue.severity == IssueSeverity::Error {
-                panic!(
-                    "manifesto de teste inválido ({}): {}",
-                    issue.code, issue.message
-                );
+                panic!("ficha de teste inválida ({}): {}", issue.code, issue.message);
             }
         }
         snapshot
@@ -77,73 +77,36 @@ impl Fixture {
     }
 }
 
-pub fn base_manifest(id: &str) -> Value {
+pub fn mcp_card(id: &str, server_name: Option<&str>, config: Value) -> Value {
+    let mut mcp = Map::new();
+    if let Some(name) = server_name {
+        mcp.insert("serverName".to_string(), json!(name));
+    }
+    mcp.insert("config".to_string(), config);
     json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "id": id,
-        "name": "Ferramenta de teste",
-        "description": "Ferramenta usada nos testes de integração.",
-        "version": "0.1.0",
-        "category": "testes",
-        "users": ["agent"],
-        "requirements": [],
-        "commands": {},
-        "permissions": [],
-        "interfaces": {}
+        "name": "Ferramenta MCP",
+        "type": "mcp",
+        "actions": {
+            "mcp": Value::Object(mcp)
+        }
     })
 }
 
-pub fn os_key() -> &'static str {
-    if cfg!(windows) {
-        "windows"
-    } else {
-        "linux"
-    }
-}
-
-pub fn other_os_key() -> &'static str {
-    if cfg!(windows) {
-        "linux"
-    } else {
-        "windows"
-    }
-}
-
-pub fn commands_for_os(os: &str, commands: Value) -> Value {
-    let mut map = Map::new();
-    map.insert(os.to_string(), commands);
-    Value::Object(map)
-}
-
-pub fn mcp_manifest(id: &str, argv: &[&str]) -> Value {
-    let mut manifest = base_manifest(id);
-    manifest["commands"] = commands_for_os(os_key(), json!({ "mcp": argv, "cwd": "." }));
-    manifest["interfaces"] = json!({ "mcp": { "transport": "stdio" } });
-    manifest
-}
-
-pub fn skill_manifest(id: &str) -> Value {
-    let mut manifest = base_manifest(id);
-    manifest["interfaces"] = json!({ "skill": { "entry": "SKILL.md" } });
-    manifest
-}
-
-/// Cria um executável de teste relativo à pasta da ferramenta (`rel` sem sufixo no Windows).
-pub fn write_program(tool: &Tool, rel: &str) {
-    let dir = dunce::canonicalize(&tool.dir).unwrap();
-    #[cfg(windows)]
-    let path = dir.join(format!("{rel}.exe"));
-    #[cfg(unix)]
-    let path = dir.join(rel);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    #[cfg(windows)]
-    fs::write(&path, b"MZ").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::write(&path, b"#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+pub fn skill_card(id: &str) -> Value {
+    json!({
+        "schemaVersion": 2,
+        "id": id,
+        "name": "Skill de teste",
+        "type": "skill",
+        "actions": {
+            "skill": {
+                "entry": "SKILL.md",
+                "instructions": "Use para testar skills."
+            }
+        }
+    })
 }
 
 pub fn write_config(path: &Path, content: &str) {
