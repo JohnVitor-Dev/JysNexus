@@ -75,6 +75,9 @@ async fn forward_events(app: tauri::AppHandle, state: AppState, core: Arc<Core>)
             Ok(CoreEvent::RunStatus { run }) => {
                 let _ = app.emit("run://status", &run);
             }
+            Ok(CoreEvent::OrganizationChanged { organization }) => {
+                let _ = app.emit("organization://changed", &organization);
+            }
             Err(RecvError::Lagged(skipped)) => {
                 eprintln!("[jysnexus] eventos descartados por lentidão: {skipped}");
                 match core.list_tools().await {
@@ -158,6 +161,21 @@ pub fn run() {
             commands::get_preferences,
             commands::set_preference,
             commands::get_app_url,
+            commands::get_organization,
+            commands::update_tool_meta,
+            commands::update_tool_page,
+            commands::set_tool_relations,
+            commands::create_collection,
+            commands::update_collection,
+            commands::delete_collection,
+            commands::relink_orphan,
+            commands::delete_orphan,
+            commands::get_recent_tools,
+            commands::mark_tool_opened,
+            commands::search_catalog,
+            commands::open_tool_folder,
+            commands::open_tool_editor,
+            commands::open_tool_terminal,
         ])
         .build(tauri::generate_context!())
         .expect("erro ao executar o JysNexus")

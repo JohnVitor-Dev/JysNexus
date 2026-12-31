@@ -20,7 +20,7 @@ Fase 0  Pré-requisitos do ambiente                          [concluída]
 Fase 1  AGENTS.md, arquitetura, esquema, plano              [concluída e aprovada]
 Fase 2  Esqueleto do projeto + 4 ferramentas de exemplo    [concluída]
 Fase 3  T1–T6 (DAG abaixo)                                  [T1–T6 concluídas]
-Fase 4  Organização do catálogo (O1–O5, abaixo)            [documentação em aprovação]
+Fase 4  Organização do catálogo (O1–O5, abaixo)            [concluída em 2026-12-31]
 ```
 
 > Status em 2026-12-31: T1, T2, T3 e T4 foram entregues por workers e integradas em `master`
@@ -28,8 +28,8 @@ Fase 4  Organização do catálogo (O1–O5, abaixo)            [documentação 
 > DeepSeek Flash pago, por instrução do humano após o limite do modelo gratuito. Evidências em
 > [`docs/verificacao.md`](verificacao.md).
 >
-> Fase 4 (organização/catalogação) adicionada em 2026-12-31: arquitetura em `docs/arquitetura.md` §15
-> e plano abaixo. **A implementação só começa após aprovação humana desta documentação.**
+> Fase 4 (organização/catalogação) adicionada e aprovada em 2026-12-31: arquitetura em `docs/arquitetura.md` §15.
+> Implementação concluída (O1–O5) e verificada em `docs/verificacao.md` (§7).
 
 ### Fase 0 — Pré-requisitos (concluída)
 

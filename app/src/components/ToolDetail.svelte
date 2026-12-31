@@ -2,36 +2,73 @@
   import { onMount } from 'svelte';
   import { marked } from 'marked';
   import DOMPurify from 'dompurify';
-  import { ArrowLeft, Check, CircleAlert, ExternalLink, LoaderCircle, Play, RefreshCw, Square, TriangleAlert } from 'lucide-svelte';
+  import { ArrowLeft, Check, CircleAlert, ExternalLink, FolderOpen, LoaderCircle, Play, RefreshCw, Square, SquareTerminal, Star, TriangleAlert } from 'lucide-svelte';
   import type {
     ApprovalRequest,
     ActivationStatus,
     ArgsInput,
     InterfaceKind,
     LogEntry,
+    OrganizationView,
     RunRecord,
     RunRequest,
     Tool,
+    ToolOrganizationView,
   } from '../lib/api';
   import type { AppBindings } from '../lib/bindings';
   import { errorMessage } from '../lib/api';
   import { interfaceLabels, trapFocus } from '../lib/presentation';
   import ModalFrame from './ModalFrame.svelte';
+  import ToolOrganization from './ToolOrganization.svelte';
 
   let {
     tool,
+    organization,
+    tools,
     bindings,
     onBack,
     onToast,
+    onOrgChange,
   }: {
     tool: Tool;
+    organization: OrganizationView | null;
+    tools: Tool[];
     bindings: AppBindings;
     onBack: () => void;
     onToast: (message: string, kind?: 'success' | 'error' | 'info') => void;
+    onOrgChange: (view: OrganizationView) => void;
   } = $props();
 
-  type DetailTab = 'docs' | 'app' | 'run' | 'agents';
+  type DetailTab = 'docs' | 'app' | 'run' | 'agents' | 'org';
   let activeTab = $state<DetailTab>('docs');
+  let favoriteBusy = $state(false);
+  let shortcutBusy = $state('');
+
+  const statusLabels: Record<ToolOrganizationView['status'], string> = {
+    idea: 'Ideia',
+    development: 'Em desenvolvimento',
+    ready: 'Pronta',
+    archived: 'Arquivada',
+  };
+  const defaultOrgEntry = (toolId: string): ToolOrganizationView => ({
+    toolId,
+    status: 'development',
+    favorite: false,
+    collections: [],
+    tags: [],
+    purpose: '',
+    howTo: '',
+    examples: '',
+    notes: '',
+    pending: [],
+    uses: [],
+    usedBy: [],
+  });
+  const orgView = $derived<OrganizationView>(
+    organization ?? { collections: [], tools: {}, orphans: [], error: null },
+  );
+  const orgEntry = $derived(organization?.tools[tool.id] ?? defaultOrgEntry(tool.id));
+  const isArchived = $derived(orgEntry.status === 'archived');
   let docHtml = $state('');
   let docSource = $state('');
   let docLoading = $state(false);
@@ -66,6 +103,7 @@
     { id: 'app' as const, label: 'Tela', available: Boolean(tool.interfaces.app) },
     { id: 'run' as const, label: 'Executar', available: Boolean(tool.interfaces.cli || currentCommands?.run?.length) },
     { id: 'agents' as const, label: 'Agentes', available: Boolean((tool.interfaces.mcp || tool.interfaces.skill) && tool.users.includes('agent')) },
+    { id: 'org' as const, label: 'Organização', available: true },
   ].filter((tab) => tab.available));
 
   onMount(() => {
@@ -306,6 +344,31 @@
       : path;
   }
 
+  async function toggleFavorite(): Promise<void> {
+    favoriteBusy = true;
+    try {
+      const view = await bindings.api.updateToolMeta(tool.id, { favorite: !orgEntry.favorite });
+      onOrgChange(view);
+    } catch (error) {
+      onToast(`Não foi possível alterar o favorito: ${errorMessage(error)}`, 'error');
+    } finally {
+      favoriteBusy = false;
+    }
+  }
+
+  async function runShortcut(kind: 'folder' | 'editor' | 'terminal'): Promise<void> {
+    shortcutBusy = kind;
+    try {
+      if (kind === 'folder') await bindings.api.openToolFolder(tool.id);
+      else if (kind === 'editor') await bindings.api.openToolEditor(tool.id);
+      else await bindings.api.openToolTerminal(tool.id);
+    } catch (error) {
+      onToast(errorMessage(error), 'error');
+    } finally {
+      shortcutBusy = '';
+    }
+  }
+
   function selectTab(tab: DetailTab): void {
     activeTab = tab;
     if (tab === 'app' && !appUrl && !appLoading) void loadApp();
@@ -344,12 +407,36 @@
     <div class="tool-meta">
       <div class="badges" aria-label="Interfaces disponíveis">
         {#each Object.keys(tool.interfaces) as kind}<span class="badge">{interfaceLabels[kind as InterfaceKind]}</span>{/each}
+        <span class="badge status-badge" data-status={orgEntry.status}>{statusLabels[orgEntry.status]}</span>
       </div>
       <div class="badges" aria-label="Usuários compatíveis">
         {#if tool.users.includes('human')}<span class="badge user-badge">Humano</span>{/if}
         {#if tool.users.includes('agent')}<span class="badge user-badge">Agente</span>{/if}
       </div>
+      <div class="header-actions">
+        <button
+          class="icon-action"
+          type="button"
+          aria-label={orgEntry.favorite ? 'Remover dos favoritos' : 'Adicionar aos favoritos'}
+          aria-pressed={orgEntry.favorite}
+          title={orgEntry.favorite ? 'Remover dos favoritos' : 'Adicionar aos favoritos'}
+          disabled={favoriteBusy}
+          onclick={toggleFavorite}
+        ><Star size={15} fill={orgEntry.favorite ? 'currentColor' : 'none'} /></button>
+        <button class="icon-action with-label" type="button" disabled={shortcutBusy === 'folder'} onclick={() => void runShortcut('folder')}>
+          <FolderOpen size={15} aria-hidden="true" /> Abrir pasta
+        </button>
+        <button class="icon-action with-label" type="button" disabled={shortcutBusy === 'editor'} onclick={() => void runShortcut('editor')}>
+          <ExternalLink size={15} aria-hidden="true" /> Abrir no editor
+        </button>
+        <button class="icon-action with-label" type="button" disabled={shortcutBusy === 'terminal'} onclick={() => void runShortcut('terminal')}>
+          <SquareTerminal size={15} aria-hidden="true" /> Abrir terminal
+        </button>
+      </div>
     </div>
+    {#if isArchived}
+      <p class="archived-notice" role="note">Ferramenta arquivada: oculta do catálogo por padrão. Ela continua acessível e executável por este detalhe.</p>
+    {/if}
     {#if tool.permissions.length}
       <div class="requirements">
         <strong>Permissões declaradas</strong>
@@ -444,7 +531,7 @@
         </div>
         {#if !followLogs}<button class="jump-bottom" type="button" onclick={() => { followLogs = true; if (scrollContainer) scrollContainer.scrollTop = scrollContainer.scrollHeight; }}>Ir para o fim</button>{/if}
       </div>
-    {:else}
+    {:else if activeTab === 'agents'}
       <div class="agents-panel">
         <div class="agents-intro"><div><h3>Integrações com agentes</h3><p class="muted">Ative ferramentas e skills no escopo deste projeto.</p></div>{#if activationLoading}<LoaderCircle size={17} class="spin" aria-label="Carregando integrações" />{/if}</div>
         {#if !tool.users.includes('agent')}<p class="notice"><TriangleAlert size={17} /> Esta ferramenta não declara compatibilidade com agentes.</p>
@@ -482,6 +569,16 @@
           </div>
         {/if}
       </div>
+    {:else if activeTab === 'org'}
+      <ToolOrganization
+        {tool}
+        entry={orgEntry}
+        organization={orgView}
+        tools={tools}
+        {bindings}
+        {onToast}
+        {onOrgChange}
+      />
     {/if}
   </section>
 </div>
@@ -521,6 +618,15 @@
   .badges { display: flex; flex-wrap: wrap; gap: 6px; }
   .badge { padding: 3px 8px; border: 1px solid var(--color-border); border-radius: 5px; color: var(--color-text-muted); font-size: 10px; }
   .user-badge { border-color: transparent; padding-left: 0; color: var(--color-text-faint); }
+  .status-badge[data-status='ready'] { color: var(--color-success); }
+  .status-badge[data-status='archived'] { color: var(--color-warning); }
+  .status-badge[data-status='idea'] { color: var(--color-info); }
+  .header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-left: auto; }
+  .icon-action { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 30px; padding: 0 8px; border: 1px solid var(--color-border); border-radius: 7px; background: var(--color-surface-2); color: var(--color-text-muted); font-size: 10px; }
+  .icon-action:hover { border-color: var(--color-border-strong); color: var(--color-text); }
+  .icon-action:disabled { opacity: .45; cursor: not-allowed; }
+  .icon-action[aria-pressed='true'] { color: var(--color-accent-hover); border-color: rgba(139,92,246,.4); }
+  .archived-notice { margin: 12px 0 0 69px; padding: 8px 11px; border: 1px solid rgba(251,191,36,.22); border-radius: 7px; background: var(--color-warning-soft); color: var(--color-warning); font-size: 11px; }
   .requirements { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin: 12px 0 0 69px; color: var(--color-text-faint); font-size: 10px; }
   .requirements strong { color: var(--color-text-muted); }
   .requirements span { padding: 2px 6px; border-radius: 4px; background: var(--color-surface-2); }

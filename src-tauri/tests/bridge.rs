@@ -455,6 +455,51 @@ fn contrato_json_usa_camel_case_do_api_ts() {
 }
 
 #[test]
+fn contrato_json_da_organizacao_usa_camel_case() {
+    let page: jysnexus_core::organization::ToolPageInput =
+        serde_json::from_value(serde_json::json!({
+            "purpose": "Serve para testar",
+            "howTo": "Use assim",
+            "examples": "exemplo",
+            "notes": "anotação",
+            "pending": [{ "id": "p1", "text": "Revisar", "done": false }]
+        }))
+        .unwrap();
+    assert_eq!(page.how_to, "Use assim");
+    assert_eq!(page.pending[0].text, "Revisar");
+
+    let patch: jysnexus_core::organization::ToolOrgPatch =
+        serde_json::from_value(serde_json::json!({
+            "status": "ready",
+            "favorite": true,
+            "collections": ["estudos"],
+            "tags": ["python"]
+        }))
+        .unwrap();
+    assert_eq!(
+        patch.status,
+        Some(jysnexus_core::organization::ToolStatus::Ready)
+    );
+
+    let view = jysnexus_core::organization::OrganizationView {
+        collections: vec![],
+        tools: Default::default(),
+        orphans: vec![],
+        error: None,
+    };
+    let value = serde_json::to_value(&view).unwrap();
+    assert!(value.get("collections").is_some());
+    assert!(value.get("orphans").is_some());
+    assert!(value.get("error").is_some());
+
+    let input: jysnexus_core::organization::CollectionInput = serde_json::from_value(
+        serde_json::json!({ "id": "estudos", "name": "Estudos", "color": "#8b5cf6" }),
+    )
+    .unwrap();
+    assert_eq!(input.name, "Estudos");
+}
+
+#[test]
 fn valida_entrada_da_tela_contra_a_pasta_da_ferramenta() {
     let tools = setup_tool();
     let paths = AppPaths {

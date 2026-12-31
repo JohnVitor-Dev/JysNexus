@@ -224,7 +224,7 @@ async fn eventos_run_log_e_run_status() {
                     break;
                 }
             }
-            CoreEvent::ToolsChanged { .. } => {}
+            CoreEvent::ToolsChanged { .. } | CoreEvent::OrganizationChanged { .. } => {}
         }
     }
     assert!(saw_running, "evento RunStatus running não observado");

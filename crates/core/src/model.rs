@@ -493,7 +493,9 @@ impl ResolvedCommand {
                 parts.push(token.clone());
             }
         }
-        format!("{} {}", self.program, parts.join(" ")).trim_end().to_string()
+        format!("{} {}", self.program, parts.join(" "))
+            .trim_end()
+            .to_string()
     }
 }
 
@@ -726,7 +728,24 @@ pub struct CoreConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum CoreEvent {
-    ToolsChanged { snapshot: ToolSnapshot },
-    RunLog { entry: RunLogEntry },
-    RunStatus { run: RunRecord },
+    ToolsChanged {
+        snapshot: ToolSnapshot,
+    },
+    RunLog {
+        entry: RunLogEntry,
+    },
+    RunStatus {
+        run: RunRecord,
+    },
+    OrganizationChanged {
+        organization: crate::organization::OrganizationView,
+    },
+}
+
+/// Entrada de ferramenta recente (somente os recentes ficam no SQLite; §15.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentTool {
+    pub tool_id: String,
+    pub opened_at: String,
 }

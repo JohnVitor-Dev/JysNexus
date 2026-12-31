@@ -2,16 +2,26 @@ import type {
   ActivationStatus,
   AgentId,
   ArgsInput,
+  Collection,
+  CollectionInput,
   CoreEventHandlers,
   IntegrationKind,
   LogEntry,
   Manifest,
+  OrganizationView,
+  PendingItem,
+  RecentTool,
   RunRecord,
   ScaffoldResult,
   ScaffoldSpec,
+  SearchHit,
   Tool,
   ToolDoc,
+  ToolOrgPatch,
+  ToolOrganizationView,
+  ToolPageInput,
   ToolSnapshot,
+  ToolStatus,
 } from './api';
 import { api as realApi } from './api';
 
@@ -152,6 +162,99 @@ const runs = new Map<string, RunRecord>();
 const activations = new Map<string, ActivationStatus>();
 const preferences: Record<string, string> = {};
 let mockRunTimer: ReturnType<typeof setTimeout> | undefined;
+
+type MockOrgEntry = {
+  status: ToolStatus;
+  favorite: boolean;
+  collections: string[];
+  tags: string[];
+  purpose: string;
+  howTo: string;
+  examples: string;
+  notes: string;
+  pending: PendingItem[];
+  uses: string[];
+};
+let collections: Collection[] = [];
+const orgEntries = new Map<string, MockOrgEntry>();
+let recentTools: RecentTool[] = [];
+
+const emptyOrgEntry = (): MockOrgEntry => ({
+  status: 'development',
+  favorite: false,
+  collections: [],
+  tags: [],
+  purpose: '',
+  howTo: '',
+  examples: '',
+  notes: '',
+  pending: [],
+  uses: [],
+});
+
+const orgEntry = (toolId: string): MockOrgEntry => {
+  let entry = orgEntries.get(toolId);
+  if (!entry) {
+    entry = emptyOrgEntry();
+    orgEntries.set(toolId, entry);
+  }
+  return entry;
+};
+
+function organizationView(): OrganizationView {
+  const validIds = new Set(tools.map((tool) => tool.id));
+  const usedBy = new Map<string, string[]>();
+  for (const [source, entry] of orgEntries) {
+    for (const target of entry.uses) {
+      const list = usedBy.get(target) ?? [];
+      if (!list.includes(source)) list.push(source);
+      usedBy.set(target, list);
+    }
+  }
+  const toView = (toolId: string): ToolOrganizationView => {
+    const entry = orgEntries.get(toolId) ?? emptyOrgEntry();
+    return {
+      toolId,
+      status: entry.status,
+      favorite: entry.favorite,
+      collections: [...entry.collections],
+      tags: [...entry.tags],
+      purpose: entry.purpose,
+      howTo: entry.howTo,
+      examples: entry.examples,
+      notes: entry.notes,
+      pending: entry.pending.map((item) => ({ ...item })),
+      uses: [...entry.uses],
+      usedBy: [...(usedBy.get(toolId) ?? [])].sort(),
+    };
+  };
+  const viewTools: Record<string, ToolOrganizationView> = {};
+  for (const tool of tools) viewTools[tool.id] = toView(tool.id);
+  const orphans = [...orgEntries.keys()].filter((id) => !validIds.has(id)).sort().map(toView);
+  return {
+    collections: collections.map((collection) => ({ ...collection })),
+    tools: viewTools,
+    orphans,
+    error: null,
+  };
+}
+
+function emitOrganization(): void {
+  const current = organizationView();
+  handlers.forEach((handler) => handler.onOrganizationChanged?.(current));
+}
+
+const mockNormalize = (value: string) =>
+  value.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase();
+
+function mockSnippet(text: string, needle: string): string | undefined {
+  const normalized = mockNormalize(text);
+  const index = normalized.indexOf(needle);
+  if (index < 0) return undefined;
+  const start = Math.max(0, index - 40);
+  const end = Math.min(text.length, index + needle.length + 60);
+  return `${start > 0 ? '…' : ''}${text.slice(start, end).replace(/\s+/g, ' ')}${end < text.length ? '…' : ''}`;
+}
 
 const snapshot = (): ToolSnapshot => ({
   tools: [...tools],
@@ -348,6 +451,199 @@ const mockApi = {
     if (!tools.some((tool) => tool.id === toolId)) throw new Error('URL da interface indisponível.');
     return `jys-app://localhost/${toolId}/ui/index.html`;
   },
+  async getOrganization() {
+    return organizationView();
+  },
+  async updateToolMeta(toolId: string, patch: ToolOrgPatch) {
+    if (!tools.some((tool) => tool.id === toolId)) throw new Error('Ferramenta não encontrada.');
+    const entry = orgEntry(toolId);
+    if (patch.status !== undefined && patch.status !== null) entry.status = patch.status;
+    if (patch.favorite !== undefined && patch.favorite !== null) entry.favorite = patch.favorite;
+    if (patch.collections !== undefined && patch.collections !== null) {
+      for (const id of patch.collections) {
+        if (!collections.some((collection) => collection.id === id)) throw new Error(`Coleção inexistente: ${id}`);
+      }
+      entry.collections = [...new Set(patch.collections)];
+    }
+    if (patch.tags !== undefined && patch.tags !== null) {
+      const seen = new Set<string>();
+      const tags: string[] = [];
+      for (const raw of patch.tags) {
+        const tag = raw.trim();
+        if (!tag) continue;
+        const key = tag.toLocaleLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          tags.push(tag);
+        }
+      }
+      entry.tags = tags;
+    }
+    const view = organizationView();
+    emitOrganization();
+    return view;
+  },
+  async updateToolPage(toolId: string, page: ToolPageInput) {
+    if (!tools.some((tool) => tool.id === toolId)) throw new Error('Ferramenta não encontrada.');
+    const entry = orgEntry(toolId);
+    entry.purpose = page.purpose;
+    entry.howTo = page.howTo;
+    entry.examples = page.examples;
+    entry.notes = page.notes;
+    entry.pending = page.pending
+      .filter((item) => item.text.trim())
+      .map((item, index) => ({
+        id: item.id || `mock-pending-${Date.now()}-${index}`,
+        text: item.text.trim(),
+        done: Boolean(item.done),
+      }));
+    const view = organizationView();
+    emitOrganization();
+    return view;
+  },
+  async setToolRelations(toolId: string, uses: string[]) {
+    if (!tools.some((tool) => tool.id === toolId)) throw new Error('Ferramenta não encontrada.');
+    if (uses.includes(toolId)) throw new Error('Uma ferramenta não pode usar a si mesma.');
+    for (const target of uses) {
+      if (!/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(target)) throw new Error(`Id inválido: ${target}`);
+    }
+    orgEntry(toolId).uses = [...new Set(uses)];
+    const view = organizationView();
+    emitOrganization();
+    return view;
+  },
+  async createCollection(input: CollectionInput) {
+    const id = (input.id ?? '').trim();
+    if (!/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(id)) throw new Error('Id de coleção inválido.');
+    if (collections.some((collection) => collection.id === id)) throw new Error('Já existe uma coleção com esse id.');
+    if (!input.name.trim()) throw new Error('Nome da coleção é obrigatório.');
+    collections = [
+      ...collections,
+      {
+        id,
+        name: input.name.trim(),
+        description: (input.description ?? '').trim(),
+        color: input.color?.trim() || null,
+      },
+    ];
+    const view = organizationView();
+    emitOrganization();
+    return view;
+  },
+  async updateCollection(collectionId: string, input: CollectionInput) {
+    const current = collections.find((collection) => collection.id === collectionId);
+    if (!current) throw new Error('Coleção não encontrada.');
+    if (!input.name.trim()) throw new Error('Nome da coleção é obrigatório.');
+    collections = collections.map((collection) =>
+      collection.id === collectionId
+        ? {
+            ...collection,
+            name: input.name.trim(),
+            description: (input.description ?? '').trim(),
+            color: input.color?.trim() || null,
+          }
+        : collection,
+    );
+    const view = organizationView();
+    emitOrganization();
+    return view;
+  },
+  async deleteCollection(collectionId: string) {
+    if (!collections.some((collection) => collection.id === collectionId)) throw new Error('Coleção não encontrada.');
+    collections = collections.filter((collection) => collection.id !== collectionId);
+    for (const entry of orgEntries.values()) {
+      entry.collections = entry.collections.filter((id) => id !== collectionId);
+    }
+    const view = organizationView();
+    emitOrganization();
+    return view;
+  },
+  async relinkOrphan(oldId: string, newId: string) {
+    const entry = orgEntries.get(oldId);
+    if (!entry) throw new Error('Órfão não encontrado.');
+    if (!tools.some((tool) => tool.id === newId)) throw new Error('Ferramenta de destino não encontrada.');
+    if (orgEntries.has(newId)) {
+      throw { code: 'organization_conflict', message: `A ferramenta ${newId} já possui dados de organização; nenhum dado foi alterado` };
+    }
+    orgEntries.set(newId, entry);
+    orgEntries.delete(oldId);
+    for (const item of orgEntries.values()) {
+      item.uses = [...new Set(item.uses.map((target) => (target === oldId ? newId : target)).filter((target) => target !== newId || item !== entry))];
+    }
+    const view = organizationView();
+    emitOrganization();
+    return view;
+  },
+  async deleteOrphan(orphanId: string) {
+    if (tools.some((tool) => tool.id === orphanId)) throw new Error('Não é um órfão.');
+    if (!orgEntries.delete(orphanId)) throw new Error('Órfão não encontrado.');
+    const view = organizationView();
+    emitOrganization();
+    return view;
+  },
+  async getRecentTools(): Promise<RecentTool[]> {
+    const view = organizationView();
+    return recentTools.filter((item) => view.tools[item.toolId] && view.tools[item.toolId].status !== 'archived');
+  },
+  async markToolOpened(toolId: string) {
+    if (!tools.some((tool) => tool.id === toolId)) throw new Error('Ferramenta não encontrada.');
+    recentTools = [
+      { toolId, openedAt: new Date().toISOString() },
+      ...recentTools.filter((item) => item.toolId !== toolId),
+    ].slice(0, 12);
+  },
+  async searchCatalog(query: string, includeArchived = false): Promise<SearchHit[]> {
+    const needle = mockNormalize(query.trim());
+    if (!needle) return [];
+    const view = organizationView();
+    const hits: SearchHit[] = [];
+    for (const tool of tools) {
+      const entry = view.tools[tool.id];
+      if (!includeArchived && entry?.status === 'archived') continue;
+      let best: SearchHit | null = null;
+      const consider = (score: number, hit: Omit<SearchHit, 'toolId' | 'score'>) => {
+        if (!best || score > best.score) best = { toolId: tool.id, score, ...hit };
+      };
+      const meta = mockNormalize([tool.id, tool.name, tool.description, tool.category, ...Object.keys(tool.interfaces)].join(' '));
+      if (meta.includes(needle)) {
+        const strong = mockNormalize(tool.name).includes(needle) || tool.id.includes(needle);
+        consider(strong ? 60 : 15, { origin: 'metadata', field: 'metadados', snippet: tool.description });
+      }
+      for (const tag of entry?.tags ?? []) {
+        if (mockNormalize(tag).includes(needle)) consider(mockNormalize(tag) === needle ? 90 : 55, { origin: 'tag', field: `tag: ${tag}`, snippet: null });
+      }
+      const pageFields: Array<[string, string]> = [
+        ['Para que serve', entry?.purpose ?? ''],
+        ['Como usar', entry?.howTo ?? ''],
+        ['Exemplos', entry?.examples ?? ''],
+        ['Anotações', entry?.notes ?? ''],
+      ];
+      for (const [field, value] of pageFields) {
+        if (value && mockNormalize(value).includes(needle)) consider(25, { origin: 'page', field, snippet: mockSnippet(value, needle) ?? null });
+      }
+      if ((entry?.pending ?? []).some((item) => mockNormalize(item.text).includes(needle))) {
+        const item = entry!.pending.find((pending) => mockNormalize(pending.text).includes(needle))!;
+        consider(28, { origin: 'page', field: 'Pendências', snippet: item.text });
+      }
+      const doc = await mockApi.readToolDoc(tool.id);
+      if (mockNormalize(doc.content).includes(needle)) {
+        consider(10, { origin: 'docs', field: 'Documentação', snippet: mockSnippet(doc.content, needle) ?? null });
+      }
+      if (best) hits.push(best);
+    }
+    return hits.sort((a, b) => b.score - a.score || a.toolId.localeCompare(b.toolId));
+  },
+  async openToolFolder(toolId: string) {
+    if (!tools.some((tool) => tool.id === toolId)) throw new Error('Ferramenta não encontrada.');
+  },
+  async openToolEditor(toolId: string) {
+    if (!preferences['shortcut.editor.argv']) throw new Error('Atalho não configurado (shortcut.editor.argv); defina a lista de argumentos em Preferências.');
+    if (!tools.some((tool) => tool.id === toolId)) throw new Error('Ferramenta não encontrada.');
+  },
+  async openToolTerminal(toolId: string) {
+    if (!preferences['shortcut.terminal.argv']) throw new Error('Atalho não configurado (shortcut.terminal.argv); defina a lista de argumentos em Preferências.');
+    if (!tools.some((tool) => tool.id === toolId)) throw new Error('Ferramenta não encontrada.');
+  },
 };
 
 const mockEvents = {
@@ -363,6 +659,11 @@ const mockEvents = {
   },
   onRunStatus(handler: (run: RunRecord) => void) {
     const wrapped: CoreEventHandlers = { onRunStatus: handler };
+    handlers.add(wrapped);
+    return Promise.resolve(() => handlers.delete(wrapped));
+  },
+  onOrganizationChanged(handler: (organization: OrganizationView) => void) {
+    const wrapped: CoreEventHandlers = { onOrganizationChanged: handler };
     handlers.add(wrapped);
     return Promise.resolve(() => handlers.delete(wrapped));
   },
@@ -383,5 +684,8 @@ export function resetMock(): void {
   logs.clear();
   runs.clear();
   activations.clear();
+  collections = [];
+  orgEntries.clear();
+  recentTools = [];
   for (const key of Object.keys(preferences)) delete preferences[key];
 }

@@ -199,4 +199,164 @@ describe('interface do JysNexus', () => {
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('Já existe uma ferramenta com esse id.');
     expect(dialog).toBeInTheDocument();
   });
+
+  it('oculta ferramentas arquivadas por padrão e permite mostrá-las', async () => {
+    await mockApi.updateToolMeta('exemplo-cli', { status: 'archived' });
+    render(App);
+    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
+    expect(screen.queryByRole('button', { name: 'Abrir Exemplo CLI' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Abrir Exemplo App' })).toBeInTheDocument();
+    await userEvent.click(screen.getByLabelText('Mostrar arquivadas'));
+    expect(screen.getByRole('button', { name: 'Abrir Exemplo CLI' })).toBeInTheDocument();
+  });
+
+  it('edita status, coleções, tags e página da ferramenta incluindo pendências', async () => {
+    render(App);
+    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
+    await userEvent.click(screen.getByRole('button', { name: /Coleções/ }));
+    const collectionsDialog = await screen.findByRole('dialog', { name: 'Coleções' });
+    await userEvent.type(within(collectionsDialog).getByLabelText('Id da coleção'), 'estudos');
+    await userEvent.type(within(collectionsDialog).getByLabelText('Nome da coleção'), 'Estudos');
+    await userEvent.click(within(collectionsDialog).getByRole('button', { name: 'Criar coleção' }));
+    await waitFor(() => expect(within(collectionsDialog).getByText('Estudos')).toBeInTheDocument());
+    await userEvent.click(within(collectionsDialog).getByRole('button', { name: 'Fechar diálogo' }));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Abrir Exemplo CLI' }));
+    await userEvent.click(await screen.findByRole('tab', { name: 'Organização' }));
+    await userEvent.selectOptions(screen.getByLabelText('Status da ferramenta'), 'ready');
+    await userEvent.click(screen.getByLabelText('Estudos'));
+    await userEvent.type(screen.getByLabelText('Tags'), 'python, automacao');
+    await userEvent.click(screen.getByRole('button', { name: /Salvar organização/ }));
+    expect(await screen.findByText('Organização salva.')).toBeInTheDocument();
+    expect(screen.getByText('Pronta', { selector: '.badge' })).toBeInTheDocument();
+    expect(screen.getByText('python')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Editar página' }));
+    await userEvent.type(screen.getByLabelText('Para que serve'), 'Serve para testar.');
+    await userEvent.type(screen.getByLabelText('Anotações'), 'Anotação importante.');
+    await userEvent.click(screen.getByRole('button', { name: 'Adicionar pendência' }));
+    await userEvent.type(screen.getByLabelText('Texto da pendência 1'), 'Revisar saída');
+    await userEvent.click(screen.getByRole('button', { name: 'Salvar página' }));
+    expect(await screen.findByText('Página salva.')).toBeInTheDocument();
+    expect(await screen.findByText('Serve para testar.')).toBeInTheDocument();
+    const pendingCheck = await screen.findByRole('checkbox', { name: 'Revisar saída' });
+    expect(pendingCheck).not.toBeChecked();
+    await userEvent.click(pendingCheck);
+    await waitFor(() => expect(pendingCheck).toBeChecked());
+  });
+
+  it('define relações usa e usada por entre ferramentas', async () => {
+    render(App);
+    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
+    await userEvent.click(screen.getByRole('button', { name: 'Abrir Exemplo CLI' }));
+    await userEvent.click(await screen.findByRole('tab', { name: 'Organização' }));
+    await userEvent.selectOptions(screen.getByLabelText('Adicionar ferramenta usada'), 'exemplo-mcp');
+    await userEvent.click(screen.getByRole('button', { name: 'Adicionar' }));
+    expect(await screen.findByText('Exemplo MCP')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Voltar ao catálogo' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Abrir Exemplo MCP' }));
+    await userEvent.click(await screen.findByRole('tab', { name: 'Organização' }));
+    expect(await screen.findByText('Exemplo CLI')).toBeInTheDocument();
+  });
+
+  it('mostra favoritos e recentes no topo do catálogo', async () => {
+    render(App);
+    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
+    await userEvent.click(screen.getByRole('button', { name: 'Adicionar aos favoritos Exemplo CLI' }));
+    expect(await screen.findByRole('heading', { name: 'Favoritos' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Abrir Exemplo CLI (favorito)' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Abrir Exemplo CLI' }));
+    await screen.findByRole('tab', { name: 'Documentação' });
+    await userEvent.click(screen.getByRole('button', { name: 'Voltar ao catálogo' }));
+    expect(await screen.findByRole('heading', { name: 'Recentes' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Abrir Exemplo CLI (recente)' })).toBeInTheDocument();
+  });
+
+  it('lista órfãos e religa os dados a uma ferramenta existente', async () => {
+    const base = await mockApi.getOrganization();
+    const orphan = {
+      ...base.tools['exemplo-cli'],
+      toolId: 'antiga',
+      favorite: true,
+      purpose: 'Documento antigo',
+      usedBy: [],
+    };
+    const withOrphan = { ...base, orphans: [orphan] };
+    const relinkOrphan = vi.fn(async () => ({ ...withOrphan, orphans: [] }));
+    const bindings = createBindings({
+      getOrganization: vi.fn(async () => withOrphan),
+      relinkOrphan,
+    });
+    render(App, { props: { bindings } });
+    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
+    await userEvent.click(await screen.findByRole('button', { name: /Órfãos/ }));
+    expect(screen.getByRole('heading', { name: 'Órfãos' })).toBeInTheDocument();
+    expect(screen.getByText('Documento antigo')).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText('Religar antiga a'), 'exemplo-cli');
+    await userEvent.click(screen.getByRole('button', { name: 'Religar' }));
+    await waitFor(() => expect(relinkOrphan).toHaveBeenCalledWith('antiga', 'exemplo-cli'));
+  });
+
+  it('Ctrl+K busca em tags, anotações e documentação mostrando a origem', async () => {
+    await mockApi.updateToolMeta('exemplo-cli', { tags: ['planilha'] });
+    await mockApi.updateToolPage('exemplo-cli', {
+      purpose: '',
+      howTo: '',
+      examples: '',
+      notes: 'anotacao secreta',
+      pending: [],
+    });
+    render(App);
+    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const palette = await screen.findByRole('dialog', { name: 'Busca rápida' });
+    const input = within(palette).getByRole('textbox');
+    await userEvent.type(input, 'planilha');
+    expect(await within(palette).findByText('tag: planilha')).toBeInTheDocument();
+    expect(within(palette).getByRole('option', { name: /Exemplo CLI/ })).toBeInTheDocument();
+    await userEvent.clear(input);
+    await userEvent.type(input, 'anotacao');
+    expect(await within(palette).findByText('Anotações')).toBeInTheDocument();
+    await userEvent.clear(input);
+    await userEvent.type(input, 'conciso');
+    expect(await within(palette).findByText('Documentação')).toBeInTheDocument();
+  });
+
+  it('executa atalhos externos e configura editor/terminal nas preferências', async () => {
+    const openToolFolder = vi.fn(async () => {});
+    const openToolEditor = vi.fn(async () => {});
+    const openToolTerminal = vi.fn(async () => {
+      throw {
+        code: 'invalid_config',
+        message: 'Atalho não configurado (shortcut.terminal.argv); defina a lista de argumentos em Preferências',
+      };
+    });
+    const setPreference = vi.fn(mockApi.setPreference);
+    const bindings = createBindings({ openToolFolder, openToolEditor, openToolTerminal, setPreference });
+    render(App, { props: { bindings } });
+    await screen.findByRole('heading', { name: 'Catálogo de ferramentas' });
+    await userEvent.click(screen.getByRole('button', { name: 'Abrir Exemplo CLI' }));
+    await userEvent.click(await screen.findByRole('button', { name: /Abrir pasta/ }));
+    await userEvent.click(screen.getByRole('button', { name: /Abrir no editor/ }));
+    await userEvent.click(screen.getByRole('button', { name: /Abrir terminal/ }));
+    await waitFor(() => expect(openToolFolder).toHaveBeenCalledWith('exemplo-cli'));
+    expect(openToolEditor).toHaveBeenCalledWith('exemplo-cli');
+    expect(await screen.findByText(/Atalho não configurado/)).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /Preferências/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Preferências' });
+    const editorInput = await within(dialog).findByLabelText('Argumentos do editor (JSON)');
+    await fireEvent.input(editorInput, { target: { value: 'invalido' } });
+    await userEvent.click(within(dialog).getByRole('button', { name: /Salvar preferências/ }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('JSON inválido');
+    await fireEvent.input(editorInput, { target: { value: '["code", "{path}"]' } });
+    const terminalInput = within(dialog).getByLabelText('Argumentos do terminal (JSON)');
+    await fireEvent.input(terminalInput, { target: { value: '["wt", "-d", "{path}"]' } });
+    await userEvent.click(within(dialog).getByRole('button', { name: /Salvar preferências/ }));
+    await waitFor(() =>
+      expect(setPreference).toHaveBeenCalledWith('shortcut.editor.argv', '["code", "{path}"]'),
+    );
+    expect(setPreference).toHaveBeenCalledWith('shortcut.terminal.argv', '["wt", "-d", "{path}"]');
+  });
 });

@@ -5,12 +5,17 @@ use crate::protocol::{app_url, Platform};
 use crate::state::AppState;
 use jysnexus_core::error::CoreError;
 use jysnexus_core::model::{
-    ActivationStatus, Agent, IntegrationKind, RunLogEntry, RunRecord, RunRequest, ScaffoldResult,
-    ScaffoldSpec, StartRunOutcome, ToolDoc, ToolSnapshot,
+    ActivationStatus, Agent, IntegrationKind, RecentTool, RunLogEntry, RunRecord, RunRequest,
+    ScaffoldResult, ScaffoldSpec, StartRunOutcome, ToolDoc, ToolSnapshot,
+};
+use jysnexus_core::organization::{
+    CollectionInput, OrganizationView, SearchHit, ToolOrgPatch, ToolPageInput, PREF_EDITOR_ARGV,
+    PREF_TERMINAL_ARGV,
 };
 use jysnexus_core::paths::safe_join_within;
 use std::collections::BTreeMap;
 use tauri::State;
+use tauri_plugin_opener::OpenerExt;
 
 fn internal(task: &str, err: impl std::fmt::Display) -> CoreError {
     CoreError::Internal(format!("{task} falhou: {err}"))
@@ -177,4 +182,193 @@ pub async fn get_app_url(tool_id: String, state: State<'_, AppState>) -> Result<
         CoreError::InvalidArgs(format!("a ferramenta {tool_id} não tem interface app"))
     })?;
     validate_app_entry(state.paths(), &tool_id, &app.entry, Platform::current())
+}
+
+// ---------------------------------------------------------------------------
+// Organização do catálogo (Fase 4)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn get_organization(state: State<'_, AppState>) -> Result<OrganizationView, CoreError> {
+    let core = state.core().await?;
+    // Garante que a primeira varredura terminou antes de classificar ferramentas vs. órfãos.
+    let _ = core.list_tools().await?;
+    tokio::task::spawn_blocking(move || core.organization())
+        .await
+        .map_err(|err| internal("get_organization", err))
+}
+
+#[tauri::command]
+pub async fn update_tool_meta(
+    tool_id: String,
+    patch: ToolOrgPatch,
+    state: State<'_, AppState>,
+) -> Result<OrganizationView, CoreError> {
+    let core = state.core().await?;
+    tokio::task::spawn_blocking(move || core.update_tool_meta(&tool_id, &patch))
+        .await
+        .map_err(|err| internal("update_tool_meta", err))?
+}
+
+#[tauri::command]
+pub async fn update_tool_page(
+    tool_id: String,
+    page: ToolPageInput,
+    state: State<'_, AppState>,
+) -> Result<OrganizationView, CoreError> {
+    let core = state.core().await?;
+    tokio::task::spawn_blocking(move || core.update_tool_page(&tool_id, &page))
+        .await
+        .map_err(|err| internal("update_tool_page", err))?
+}
+
+#[tauri::command]
+pub async fn set_tool_relations(
+    tool_id: String,
+    uses: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<OrganizationView, CoreError> {
+    let core = state.core().await?;
+    tokio::task::spawn_blocking(move || core.set_tool_relations(&tool_id, &uses))
+        .await
+        .map_err(|err| internal("set_tool_relations", err))?
+}
+
+#[tauri::command]
+pub async fn create_collection(
+    input: CollectionInput,
+    state: State<'_, AppState>,
+) -> Result<OrganizationView, CoreError> {
+    let core = state.core().await?;
+    tokio::task::spawn_blocking(move || core.create_collection(&input))
+        .await
+        .map_err(|err| internal("create_collection", err))?
+}
+
+#[tauri::command]
+pub async fn update_collection(
+    collection_id: String,
+    input: CollectionInput,
+    state: State<'_, AppState>,
+) -> Result<OrganizationView, CoreError> {
+    let core = state.core().await?;
+    tokio::task::spawn_blocking(move || core.update_collection(&collection_id, &input))
+        .await
+        .map_err(|err| internal("update_collection", err))?
+}
+
+#[tauri::command]
+pub async fn delete_collection(
+    collection_id: String,
+    state: State<'_, AppState>,
+) -> Result<OrganizationView, CoreError> {
+    let core = state.core().await?;
+    tokio::task::spawn_blocking(move || core.delete_collection(&collection_id))
+        .await
+        .map_err(|err| internal("delete_collection", err))?
+}
+
+#[tauri::command]
+pub async fn relink_orphan(
+    old_id: String,
+    new_id: String,
+    state: State<'_, AppState>,
+) -> Result<OrganizationView, CoreError> {
+    let core = state.core().await?;
+    tokio::task::spawn_blocking(move || core.relink_orphan(&old_id, &new_id))
+        .await
+        .map_err(|err| internal("relink_orphan", err))?
+}
+
+#[tauri::command]
+pub async fn delete_orphan(
+    orphan_id: String,
+    state: State<'_, AppState>,
+) -> Result<OrganizationView, CoreError> {
+    let core = state.core().await?;
+    tokio::task::spawn_blocking(move || core.delete_orphan(&orphan_id))
+        .await
+        .map_err(|err| internal("delete_orphan", err))?
+}
+
+#[tauri::command]
+pub async fn get_recent_tools(state: State<'_, AppState>) -> Result<Vec<RecentTool>, CoreError> {
+    let core = state.core().await?;
+    tokio::task::spawn_blocking(move || core.recent_tools())
+        .await
+        .map_err(|err| internal("get_recent_tools", err))?
+}
+
+#[tauri::command]
+pub async fn mark_tool_opened(
+    tool_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), CoreError> {
+    let core = state.core().await?;
+    tokio::task::spawn_blocking(move || core.mark_tool_opened(&tool_id))
+        .await
+        .map_err(|err| internal("mark_tool_opened", err))?
+}
+
+#[tauri::command]
+pub async fn search_catalog(
+    query: String,
+    include_archived: bool,
+    state: State<'_, AppState>,
+) -> Result<Vec<SearchHit>, CoreError> {
+    let core = state.core().await?;
+    core.search_catalog(query, include_archived).await
+}
+
+async fn spawn_shortcut(
+    state: &AppState,
+    tool_id: String,
+    preference_key: &'static str,
+) -> Result<(), CoreError> {
+    let core = state.core().await?;
+    let resolved =
+        tokio::task::spawn_blocking(move || core.resolve_shortcut(&tool_id, preference_key))
+            .await
+            .map_err(|err| internal("atalho", err))??;
+    let mut command = std::process::Command::new(&resolved.program);
+    command.args(&resolved.args).current_dir(&resolved.cwd);
+    command
+        .spawn()
+        .map_err(|err| CoreError::Internal(format!("não foi possível abrir o atalho: {err}")))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_tool_folder(
+    tool_id: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), CoreError> {
+    let core = state.core().await?;
+    let snapshot = core.list_tools().await?;
+    let tool = snapshot
+        .tools
+        .iter()
+        .find(|tool| tool.id == tool_id)
+        .ok_or_else(|| CoreError::ToolNotFound(tool_id.clone()))?;
+    let dir = tool.dir.to_string_lossy().to_string();
+    app.opener()
+        .open_path(dir, None::<&str>)
+        .map_err(|err| CoreError::Internal(format!("não foi possível abrir a pasta: {err}")))
+}
+
+#[tauri::command]
+pub async fn open_tool_editor(
+    tool_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), CoreError> {
+    spawn_shortcut(&state, tool_id, PREF_EDITOR_ARGV).await
+}
+
+#[tauri::command]
+pub async fn open_tool_terminal(
+    tool_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), CoreError> {
+    spawn_shortcut(&state, tool_id, PREF_TERMINAL_ARGV).await
 }

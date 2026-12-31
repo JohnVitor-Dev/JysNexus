@@ -76,3 +76,24 @@ O `wry`/WebView2 reverte `http://jys-app.localhost/...` para `jys-app://localhos
 - **Smoke visual interativo:** a janela abriu no host (processo vivo), porém a navegação manual completa (cliques, iframe renderizado, diálogo de aprovação) não foi inspecionada visualmente; coberta por testes de UI com mocks e testes de core/ponte.
 - **Formato de config de agentes:** formatos OpenCode/Copilot documentados em dez/2026; adaptadores isolados e testados, conflito nunca sobrescreve.
 - **Custo/modelo:** T5 e T6 foram executadas pelo coordenador com DeepSeek Flash pago (instrução do humano após o limite do modelo gratuito), sem novos workers.
+
+## 7. Fase 4 — Organização do catálogo (verificação)
+
+Implementada conforme `docs/arquitetura.md` §15; sem alterações em `tools/`/`jys.json`, sem novas verificações, instalações ou automações.
+
+| Check | Resultado |
+| --- | --- |
+| `cargo check --workspace` | OK (apenas o warning pré-existente de `authors`) |
+| `cargo test --workspace` | OK — **118 testes** (108 do core + 10 da ponte), 0 falhas — inclui `organization_core` (12 testes) |
+| `npm run check` | OK — 0 erros, 0 avisos |
+| `npm run test` | OK — **18 testes** (11 originais + 7 novos de organização) |
+| `npm run build` | OK |
+| `npm run tauri build` | OK — binário release + MSI/NSIS atualizados |
+
+Cobertura nova:
+
+- **Core (`crates/core/tests/organization_core.rs`):** arquivo ausente/vazio e saída estável/atômica; arquivo inválido (JSON, `schemaVersion`, campo desconhecido, status inválido) nunca sobrescrito e visão com `error`; status/favorito/coleções/tags normalizadas; CRUD de coleções e remoção de referências; página (para que serve, como usar, exemplos, anotações, pendências com ids únicos); relações `uses`/`usedBy`, autorelação/duplicatas rejeitadas, ciclos e alvos órfãos; órfãos preservados, religação automática pelo mesmo id, conflito sem escrita, religação com reescrita de relações e exclusão explícita; regressão de `fingerprint`/aprovação/`jys.json` intactos; recentes SQLite (migração v2, limite 12, filtro de arquivadas); busca em metadados/tags/página/pendências/documentação com acentos, origem, snippet e `include_archived`; watcher do `.jysnexus/organization.json` emitindo `OrganizationChanged`; atalhos com `{path}`, validação de argv JSON e resolução sem shell.
+- **Ponte (`src-tauri/tests/bridge.rs`):** round-trip camelCase dos tipos de organização (`ToolPageInput`, `ToolOrgPatch`, `OrganizationView`, `CollectionInput`).
+- **UI (`app/tests/app.test.ts`):** arquivadas ocultas + toggle; criação de coleção, edição de status/coleções/tags e página com pendências (marcar/desmarcar); relações usa/usada por; favoritos e recentes no topo; visão de órfãos e religação; Ctrl+K com tag, anotação e documentação mostrando origem; atalhos pasta/editor/terminal e diálogo de Preferências com validação de JSON.
+
+Observações: recentes ficam no SQLite (`recent_tools`, `user_version` 2); toda a demais organização em `<workspace>/.jysnexus/organization.json` (versionável, fora do `.gitignore`). Persistência real em disco testada no core; a interação visual completa na janela nativa continua coberta por testes de UI + bridge, sem smoke visual interativo dedicado.

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import {
+    ArchiveRestore,
     Boxes,
     CircleHelp,
     Command,
@@ -8,23 +9,28 @@
     PanelLeftOpen,
     Plus,
     Search,
+    Settings,
     TriangleAlert,
     Wrench,
   } from 'lucide-svelte';
-  import type { PreferenceMap, ToolSnapshot } from './lib/api';
+  import type { OrganizationView, PreferenceMap, RecentTool, ToolSnapshot } from './lib/api';
   import { errorMessage } from './lib/api';
   import { defaultBindings, type AppBindings } from './lib/bindings';
   import Catalog from './components/Catalog.svelte';
   import CommandPalette from './components/CommandPalette.svelte';
   import KeyboardHelp from './components/KeyboardHelp.svelte';
+  import Orphans from './components/Orphans.svelte';
+  import PreferencesDialog from './components/PreferencesDialog.svelte';
   import Problems from './components/Problems.svelte';
   import ScaffoldDialog from './components/ScaffoldDialog.svelte';
   import ToolDetail from './components/ToolDetail.svelte';
 
   let { bindings = defaultBindings }: { bindings?: AppBindings } = $props();
-  type Page = 'catalog' | 'problems';
+  type Page = 'catalog' | 'problems' | 'orphans';
   type Toast = { id: number; message: string; kind: 'success' | 'error' | 'info' };
   let snapshot = $state<ToolSnapshot | null>(null);
+  let organization = $state<OrganizationView | null>(null);
+  let recents = $state<RecentTool[]>([]);
   let loading = $state(true);
   let loadError = $state('');
   let scanning = $state(false);
@@ -34,6 +40,7 @@
   let paletteOpen = $state(false);
   let helpOpen = $state(false);
   let scaffoldOpen = $state(false);
+  let preferencesOpen = $state(false);
   let toasts = $state<Toast[]>([]);
   let nextToastId = 0;
   let pendingG = false;
@@ -51,6 +58,7 @@
     });
   });
   let issueCount = $derived(allIssues.length);
+  let orphanCount = $derived(organization?.orphans.length ?? 0);
 
   onMount(() => {
     void initialize();
@@ -60,6 +68,11 @@
         snapshot = nextSnapshot;
         loading = false;
         loadError = '';
+        void refreshOrganization();
+      },
+      onOrganizationChanged: (nextOrganization) => {
+        organization = nextOrganization;
+        void refreshRecents();
       },
     }).then((stop) => (unlisten = stop)).catch((error) => {
       addToast(`Atualização automática indisponível: ${errorMessage(error)}`, 'info');
@@ -72,21 +85,49 @@
 
   async function initialize(): Promise<void> {
     try {
-      const [preferences, current] = await Promise.all([
+      const [preferences, current, org, recentList] = await Promise.all([
         bindings.api.getPreferences().catch((error): PreferenceMap => {
           addToast(`Não foi possível carregar as preferências: ${errorMessage(error)}`, 'error');
           return {};
         }),
         bindings.api.listTools(),
+        bindings.api.getOrganization().catch((error): OrganizationView | null => {
+          addToast(`Não foi possível carregar a organização: ${errorMessage(error)}`, 'error');
+          return null;
+        }),
+        bindings.api.getRecentTools().catch((): RecentTool[] => []),
       ]);
       sidebarCollapsed = preferences['sidebar.collapsed'] === 'true';
       snapshot = current;
+      organization = org;
+      recents = recentList;
       loadError = '';
     } catch (error) {
       loadError = errorMessage(error);
     } finally {
       loading = false;
     }
+  }
+
+  async function refreshOrganization(): Promise<void> {
+    try {
+      organization = await bindings.api.getOrganization();
+    } catch (error) {
+      addToast(`Não foi possível atualizar a organização: ${errorMessage(error)}`, 'error');
+    }
+  }
+
+  async function refreshRecents(): Promise<void> {
+    try {
+      recents = await bindings.api.getRecentTools();
+    } catch {
+      // Recents são opcionais; falha não deve interromper a UI.
+    }
+  }
+
+  function applyOrganization(view: OrganizationView): void {
+    organization = view;
+    void refreshRecents();
   }
 
   async function rescan(): Promise<void> {
@@ -145,10 +186,21 @@
     queueMicrotask(() => restoreFocus?.focus());
   }
 
+  function openPreferences(): void {
+    restoreFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    preferencesOpen = true;
+  }
+
+  function closePreferences(): void {
+    preferencesOpen = false;
+    queueMicrotask(() => restoreFocus?.focus());
+  }
+
   async function createdTool(id: string): Promise<void> {
     scaffoldOpen = false;
     try {
       snapshot = await bindings.api.listTools();
+      await refreshOrganization();
       selectedId = id;
       page = 'catalog';
       addToast('Ferramenta criada com sucesso.', 'success');
@@ -161,6 +213,9 @@
   function openTool(id: string): void {
     selectedId = id;
     page = 'catalog';
+    void bindings.api.markToolOpened(id).then(refreshRecents).catch(() => {
+      // Recentes são opcionais; não bloquear a abertura.
+    });
   }
 
   function goCatalog(): void {
@@ -179,11 +234,12 @@
       else openPalette();
       return;
     }
-    if (paletteOpen || helpOpen || scaffoldOpen) {
+    if (paletteOpen || helpOpen || scaffoldOpen || preferencesOpen) {
       if (event.key === 'Escape') {
         if (paletteOpen) closePalette();
         else if (helpOpen) closeHelp();
-        else closeScaffold();
+        else if (scaffoldOpen) closeScaffold();
+        else closePreferences();
       }
       return;
     }
@@ -225,11 +281,20 @@
         <TriangleAlert size={17} aria-hidden="true" />{#if !sidebarCollapsed}<span>Problemas</span>{/if}
         {#if issueCount}<span class="issue-count" aria-label={`${issueCount} problemas`}>{issueCount}</span>{/if}
       </button>
+      {#if orphanCount}
+        <button class={page === 'orphans' && !selectedId ? 'nav-item active' : 'nav-item'} type="button" aria-current={page === 'orphans' && !selectedId ? 'page' : undefined} onclick={() => { selectedId = null; page = 'orphans'; }} title={sidebarCollapsed ? 'Órfãos' : undefined}>
+          <ArchiveRestore size={17} aria-hidden="true" />{#if !sidebarCollapsed}<span>Órfãos</span>{/if}
+          <span class="issue-count orphan-count" aria-label={`${orphanCount} órfãos`}>{orphanCount}</span>
+        </button>
+      {/if}
     </nav>
     <button class="nav-item add-tool" type="button" onclick={openScaffold} title={sidebarCollapsed ? 'Nova ferramenta' : undefined}>
       <Plus size={17} aria-hidden="true" />{#if !sidebarCollapsed}<span>Nova ferramenta</span>{/if}
     </button>
     <div class="sidebar-bottom">
+      <button class="nav-item help-link" type="button" onclick={openPreferences} title={sidebarCollapsed ? 'Preferências' : undefined}>
+        <Settings size={17} aria-hidden="true" />{#if !sidebarCollapsed}<span>Preferências</span>{/if}
+      </button>
       <button class="nav-item help-link" type="button" onclick={openHelp} title={sidebarCollapsed ? 'Atalhos de teclado' : undefined}>
         <CircleHelp size={17} aria-hidden="true" />{#if !sidebarCollapsed}<span>Atalhos de teclado</span>{/if}
       </button>
@@ -245,7 +310,7 @@
     <header class="topbar">
       <div class="topbar-context">
         <span class="topbar-mark"><Boxes size={15} aria-hidden="true" /></span>
-        <span>{selectedId && activeTool ? activeTool.name : page === 'problems' ? 'Problemas' : 'Ferramentas'}</span>
+        <span>{selectedId && activeTool ? activeTool.name : page === 'problems' ? 'Problemas' : page === 'orphans' ? 'Órfãos' : 'Ferramentas'}</span>
       </div>
       <div class="topbar-actions">
         <button class="search-trigger" type="button" onclick={openPalette} aria-label="Buscar ferramentas e ações (Ctrl K)">
@@ -263,14 +328,39 @@
         <div class="error-state" role="alert"><CircleHelp size={28} /><h2>Não foi possível carregar o catálogo</h2><p>{loadError}</p><button class="button primary" type="button" onclick={initialize}>Tentar novamente</button></div>
       {:else if selectedId}
         {#if activeTool}
-          <ToolDetail tool={activeTool} {bindings} onBack={goCatalog} onToast={addToast} />
+          <ToolDetail
+            tool={activeTool}
+            {organization}
+            tools={snapshot?.tools ?? []}
+            {bindings}
+            onBack={goCatalog}
+            onToast={addToast}
+            onOrgChange={applyOrganization}
+          />
         {:else}
           <div class="error-state"><h2>Ferramenta não encontrada</h2><p>Ela pode ter sido removida do espaço de trabalho.</p><button type="button" class="button secondary" onclick={goCatalog}>Voltar ao catálogo</button></div>
         {/if}
       {:else if page === 'problems'}
         <Problems issues={allIssues} busy={scanning} onRescan={rescan} />
+      {:else if page === 'orphans'}
+        <Orphans
+          orphans={organization?.orphans ?? []}
+          tools={snapshot?.tools ?? []}
+          {bindings}
+          onOrgChange={applyOrganization}
+          onToast={addToast}
+        />
       {:else}
-        <Catalog tools={snapshot?.tools ?? []} issues={allIssues} onOpen={openTool} />
+        <Catalog
+          tools={snapshot?.tools ?? []}
+          issues={allIssues}
+          {organization}
+          {recents}
+          {bindings}
+          onOpen={openTool}
+          onOrgChange={applyOrganization}
+          onToast={addToast}
+        />
       {/if}
     </main>
   </div>
@@ -285,6 +375,8 @@
 {#if paletteOpen && snapshot}
   <CommandPalette
     tools={snapshot.tools}
+    {organization}
+    searchCatalog={(query, includeArchived) => bindings.api.searchCatalog(query, includeArchived)}
     onClose={closePalette}
     onOpenTool={(id) => { openTool(id); closePalette(); }}
     actions={[
@@ -293,6 +385,9 @@
       { id: 'problems', title: 'Ir para Problemas', detail: 'Ver erros e avisos do catálogo', icon: 'problems', run: () => { closePalette(); selectedId = null; page = 'problems'; } },
     ]}
   />
+{/if}
+{#if preferencesOpen}
+  <PreferencesDialog {bindings} onClose={closePreferences} onToast={addToast} />
 {/if}
 {#if helpOpen}<KeyboardHelp onClose={closeHelp} />{/if}
 {#if scaffoldOpen}
@@ -313,6 +408,7 @@
   :global(.nav-item > svg) { flex: 0 0 auto; }
   .nav-item span:not(.issue-count) { overflow: hidden; text-overflow: ellipsis; }
   .issue-count { display: grid; place-items: center; min-width: 18px; height: 18px; margin-left: auto; border-radius: 50%; background: var(--color-warning-soft); color: var(--color-warning); font-size: 9px; }
+  .orphan-count { background: var(--color-accent-soft); color: var(--color-accent-hover); }
   .add-tool { margin-top: 14px; border-color: rgba(139,92,246,.18); color: var(--color-accent-hover); }
   .sidebar-bottom { display: grid; gap: 5px; margin-top: auto; }
   .sidebar-foot { padding: 9px 10px 2px; color: var(--color-text-faint); font-size: 10px; }

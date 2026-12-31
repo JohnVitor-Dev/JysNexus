@@ -209,6 +209,84 @@ export interface ScaffoldResult {
 
 export type PreferenceMap = Record<string, string>;
 
+// ---------------------------------------------------------------------------
+// Organização do catálogo (Fase 4)
+// ---------------------------------------------------------------------------
+
+export type ToolStatus = 'idea' | 'development' | 'ready' | 'archived';
+
+export interface Collection {
+  id: string;
+  name: string;
+  description: string;
+  color?: string | null;
+}
+
+export interface CollectionInput {
+  id?: string | null;
+  name: string;
+  description?: string | null;
+  color?: string | null;
+}
+
+export interface PendingItem {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface ToolOrganizationView {
+  toolId: string;
+  status: ToolStatus;
+  favorite: boolean;
+  collections: string[];
+  tags: string[];
+  purpose: string;
+  howTo: string;
+  examples: string;
+  notes: string;
+  pending: PendingItem[];
+  uses: string[];
+  usedBy: string[];
+}
+
+export interface OrganizationView {
+  collections: Collection[];
+  tools: Record<string, ToolOrganizationView>;
+  orphans: ToolOrganizationView[];
+  error?: string | null;
+}
+
+export interface ToolOrgPatch {
+  status?: ToolStatus | null;
+  favorite?: boolean | null;
+  collections?: string[] | null;
+  tags?: string[] | null;
+}
+
+export interface ToolPageInput {
+  purpose: string;
+  howTo: string;
+  examples: string;
+  notes: string;
+  pending: PendingItem[];
+}
+
+export interface RecentTool {
+  toolId: string;
+  openedAt: string;
+}
+
+export type SearchOrigin = 'metadata' | 'tag' | 'page' | 'docs';
+
+export interface SearchHit {
+  toolId: string;
+  score: number;
+  origin: SearchOrigin;
+  field: string;
+  snippet?: string | null;
+}
+
 /** Formato dos erros devolvidos pelo core/Tauri. */
 export interface CoreErrorPayload {
   code: string;
@@ -302,6 +380,66 @@ export const api = {
   getAppUrl(toolId: string): Promise<string> {
     return invoke<string>('get_app_url', { toolId });
   },
+
+  getOrganization(): Promise<OrganizationView> {
+    return invoke<OrganizationView>('get_organization');
+  },
+
+  updateToolMeta(toolId: string, patch: ToolOrgPatch): Promise<OrganizationView> {
+    return invoke<OrganizationView>('update_tool_meta', { toolId, patch });
+  },
+
+  updateToolPage(toolId: string, page: ToolPageInput): Promise<OrganizationView> {
+    return invoke<OrganizationView>('update_tool_page', { toolId, page });
+  },
+
+  setToolRelations(toolId: string, uses: string[]): Promise<OrganizationView> {
+    return invoke<OrganizationView>('set_tool_relations', { toolId, uses });
+  },
+
+  createCollection(input: CollectionInput): Promise<OrganizationView> {
+    return invoke<OrganizationView>('create_collection', { input });
+  },
+
+  updateCollection(collectionId: string, input: CollectionInput): Promise<OrganizationView> {
+    return invoke<OrganizationView>('update_collection', { collectionId, input });
+  },
+
+  deleteCollection(collectionId: string): Promise<OrganizationView> {
+    return invoke<OrganizationView>('delete_collection', { collectionId });
+  },
+
+  relinkOrphan(oldId: string, newId: string): Promise<OrganizationView> {
+    return invoke<OrganizationView>('relink_orphan', { oldId, newId });
+  },
+
+  deleteOrphan(orphanId: string): Promise<OrganizationView> {
+    return invoke<OrganizationView>('delete_orphan', { orphanId });
+  },
+
+  getRecentTools(): Promise<RecentTool[]> {
+    return invoke<RecentTool[]>('get_recent_tools');
+  },
+
+  markToolOpened(toolId: string): Promise<void> {
+    return invoke<void>('mark_tool_opened', { toolId });
+  },
+
+  searchCatalog(query: string, includeArchived = false): Promise<SearchHit[]> {
+    return invoke<SearchHit[]>('search_catalog', { query, includeArchived });
+  },
+
+  openToolFolder(toolId: string): Promise<void> {
+    return invoke<void>('open_tool_folder', { toolId });
+  },
+
+  openToolEditor(toolId: string): Promise<void> {
+    return invoke<void>('open_tool_editor', { toolId });
+  },
+
+  openToolTerminal(toolId: string): Promise<void> {
+    return invoke<void>('open_tool_terminal', { toolId });
+  },
 };
 
 // ---------------------------------------------------------------------------
@@ -312,11 +450,16 @@ export interface CoreEventHandlers {
   onWorkspaceChanged?: (snapshot: ToolSnapshot) => void;
   onRunLog?: (entry: LogEntry) => void;
   onRunStatus?: (run: RunRecord) => void;
+  onOrganizationChanged?: (organization: OrganizationView) => void;
 }
 
 export const events = {
   onWorkspaceChanged(handler: (snapshot: ToolSnapshot) => void): Promise<UnlistenFn> {
     return listen<ToolSnapshot>('workspace://changed', (event) => handler(event.payload));
+  },
+
+  onOrganizationChanged(handler: (organization: OrganizationView) => void): Promise<UnlistenFn> {
+    return listen<OrganizationView>('organization://changed', (event) => handler(event.payload));
   },
 
   onRunLog(handler: (entry: LogEntry) => void): Promise<UnlistenFn> {
@@ -338,6 +481,9 @@ export const events = {
     }
     if (handlers.onRunStatus) {
       unlisteners.push(await events.onRunStatus(handlers.onRunStatus));
+    }
+    if (handlers.onOrganizationChanged) {
+      unlisteners.push(await events.onOrganizationChanged(handlers.onOrganizationChanged));
     }
     return () => {
       for (const unlisten of unlisteners) unlisten();

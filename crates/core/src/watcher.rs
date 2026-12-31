@@ -105,6 +105,94 @@ where
     })
 }
 
+/// Observa `workspace_dir/<dir_name>/<file_name>` (criação/alteração/remoção) com debounce.
+///
+/// Usado pelo arquivo de organização (`.jysnexus/organization.json`). O callback roda na thread
+/// do watcher e deve ser rápido.
+pub fn spawn_file_watcher<F>(
+    workspace_dir: &Path,
+    dir_name: &str,
+    file_name: &str,
+    debounce: Duration,
+    on_change: F,
+) -> Result<WatcherHandle>
+where
+    F: Fn() + Send + 'static,
+{
+    let workspace_dir = workspace_dir.to_path_buf();
+    if !workspace_dir.is_dir() {
+        return Err(CoreError::Internal(format!(
+            "diret�rio do workspace indispon�vel para observar: {}",
+            workspace_dir.display()
+        )));
+    }
+    let dir = workspace_dir.join(dir_name);
+    let file = dir.join(file_name);
+    let (tx, rx) = mpsc::channel::<notify::Event>();
+    let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+        if let Ok(event) = result {
+            let _ = tx.send(event);
+        }
+    })
+    .map_err(|err| CoreError::Internal(format!("n�o foi poss�vel iniciar watcher: {err}")))?;
+    watcher
+        .watch(&workspace_dir, RecursiveMode::NonRecursive)
+        .map_err(|err| {
+            CoreError::Internal(format!("n�o foi poss�vel observar o workspace: {err}"))
+        })?;
+    if dir.is_dir() {
+        let _ = watcher.watch(&dir, RecursiveMode::NonRecursive);
+    }
+
+    let stopped = Arc::new(AtomicBool::new(false));
+    let thread_stopped = stopped.clone();
+    let thread = thread::spawn(move || {
+        while !thread_stopped.load(Ordering::Acquire) {
+            match rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(event) => {
+                    if file_event_is_relevant(&event, &dir, &file) {
+                        if dir.is_dir() {
+                            let _ = watcher.watch(&dir, RecursiveMode::NonRecursive);
+                        }
+                        let quiet = debounce.max(Duration::from_millis(1));
+                        std::thread::sleep(quiet);
+                        while rx.try_recv().is_ok() {}
+                        if !thread_stopped.load(Ordering::Acquire) {
+                            let _ = on_change();
+                        }
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    });
+
+    Ok(WatcherHandle {
+        stopped,
+        thread: Some(thread),
+    })
+}
+
+fn file_event_is_relevant(event: &notify::Event, dir: &Path, file: &Path) -> bool {
+    if matches!(event.kind, EventKind::Access(_)) {
+        return false;
+    }
+    if event.paths.is_empty() {
+        return true;
+    }
+    event.paths.iter().any(|path| {
+        let relevant = path == file || path == dir || path.starts_with(dir);
+        if !relevant {
+            return false;
+        }
+        !path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".tmp") || name.ends_with('~'))
+    })
+}
+
 fn event_is_relevant(event: &notify::Event, tools_dir: &Path) -> bool {
     if matches!(event.kind, EventKind::Access(_)) {
         return false;

@@ -2,8 +2,8 @@
 
 use crate::error::{CoreError, Result};
 use crate::model::{
-    Agent, IntegrationKind, IntegrationRecord, LogStream, ResolvedCommand, RunLogEntry, RunRecord,
-    RunStatus,
+    Agent, IntegrationKind, IntegrationRecord, LogStream, RecentTool, ResolvedCommand, RunLogEntry,
+    RunRecord, RunStatus,
 };
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -17,7 +17,9 @@ pub const DEFAULT_MAX_RUNS: usize = 200;
 /// Retenção padrão em dias.
 pub const DEFAULT_MAX_AGE_DAYS: i64 = 30;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
+/// Quantidade máxima de ferramentas recentes mantidas.
+pub const MAX_RECENT_TOOLS: usize = 12;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS preferences (
@@ -67,6 +69,14 @@ CREATE TABLE IF NOT EXISTS integrations (
     created_at TEXT NOT NULL,
     PRIMARY KEY (agent, kind, tool_id)
 );
+"#;
+
+const SCHEMA_V2: &str = r#"
+CREATE TABLE IF NOT EXISTS recent_tools (
+    tool_id TEXT PRIMARY KEY,
+    opened_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_recent_tools_opened_at ON recent_tools(opened_at);
 "#;
 
 /// Timestamp UTC em RFC 3339 com milissegundos, usado em todo o estado local.
@@ -119,7 +129,12 @@ impl Store {
         }
         if version < SCHEMA_VERSION {
             let tx = conn.transaction()?;
-            tx.execute_batch(SCHEMA_V1)?;
+            if version < 1 {
+                tx.execute_batch(SCHEMA_V1)?;
+            }
+            if version < 2 {
+                tx.execute_batch(SCHEMA_V2)?;
+            }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -166,6 +181,45 @@ impl Store {
             params![key, value, now_timestamp()],
         )?;
         Ok(())
+    }
+
+    // --- Recentes (organização: somente isto fica no SQLite) ---
+
+    pub fn mark_recent_tool(&self, tool_id: &str) -> Result<()> {
+        let conn = self.lock();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO recent_tools (tool_id, opened_at) VALUES (?1, ?2)
+             ON CONFLICT(tool_id) DO UPDATE SET opened_at = excluded.opened_at",
+            params![tool_id, now_timestamp()],
+        )?;
+        tx.execute(
+            "DELETE FROM recent_tools WHERE tool_id NOT IN (
+                 SELECT tool_id FROM recent_tools ORDER BY opened_at DESC, tool_id DESC LIMIT ?1
+             )",
+            params![MAX_RECENT_TOOLS as i64],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_recent_tools(&self) -> Result<Vec<RecentTool>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT tool_id, opened_at FROM recent_tools
+             ORDER BY opened_at DESC, tool_id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![MAX_RECENT_TOOLS as i64], |row| {
+            Ok(RecentTool {
+                tool_id: row.get(0)?,
+                opened_at: row.get(1)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 
     // --- Aprovações ---
@@ -670,16 +724,16 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 1);
+        assert_eq!(version, 2);
         let tables: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN
-                 ('preferences','tool_approvals','runs','run_logs','integrations')",
+                 ('preferences','tool_approvals','runs','run_logs','integrations','recent_tools')",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(tables, 5);
+        assert_eq!(tables, 6);
     }
 
     #[test]

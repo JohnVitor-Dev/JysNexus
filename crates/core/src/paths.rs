@@ -39,9 +39,9 @@ pub fn is_valid_relative_path(path: &str, allow_dot: bool) -> bool {
     if path.starts_with('/') || path.contains('\\') || path.contains(':') || path.contains('\0') {
         return false;
     }
-    !path.split('/').any(|segment| {
-        segment.is_empty() || segment == "." || segment == ".."
-    })
+    !path
+        .split('/')
+        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
 }
 
 /// Resolve `relative` dentro de `base`, exigindo que o alvo exista e permaneça dentro de `base`.

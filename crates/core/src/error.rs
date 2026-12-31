@@ -56,6 +56,9 @@ pub enum CoreError {
     #[error("conflito de integração: {0}")]
     IntegrationConflict(String),
 
+    #[error("conflito de organização: {0}")]
+    OrganizationConflict(String),
+
     #[error("configuração inválida: {0}")]
     InvalidConfig(String),
 
@@ -95,6 +98,7 @@ impl CoreError {
             CoreError::InvalidArgs(_) => "invalid_args",
             CoreError::ActivationNotAllowed(_) => "activation_not_allowed",
             CoreError::IntegrationConflict(_) => "integration_conflict",
+            CoreError::OrganizationConflict(_) => "organization_conflict",
             CoreError::InvalidConfig(_) => "invalid_config",
             CoreError::AlreadyExists(_) => "already_exists",
             CoreError::InvalidTemplate(_) => "invalid_template",

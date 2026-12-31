@@ -1,38 +1,152 @@
 <script lang="ts">
-  import { Search, SlidersHorizontal, TriangleAlert } from 'lucide-svelte';
-  import type { InterfaceKind, Tool, ToolIssue, UserType } from '../lib/api';
+  import { FolderOpen, Search, SlidersHorizontal, Star, TriangleAlert } from 'lucide-svelte';
+  import type {
+    InterfaceKind,
+    OrganizationView,
+    RecentTool,
+    Tool,
+    ToolIssue,
+    ToolStatus,
+    UserType,
+  } from '../lib/api';
+  import type { AppBindings } from '../lib/bindings';
+  import { errorMessage } from '../lib/api';
   import { interfaceLabels, searchableToolText } from '../lib/presentation';
+  import CollectionsDialog from './CollectionsDialog.svelte';
 
   let {
     tools,
     issues,
+    organization,
+    recents,
+    bindings,
     onOpen,
+    onOrgChange,
+    onToast,
   }: {
     tools: Tool[];
     issues: ToolIssue[];
+    organization: OrganizationView | null;
+    recents: RecentTool[];
+    bindings: AppBindings;
     onOpen: (id: string) => void;
+    onOrgChange: (view: OrganizationView) => void;
+    onToast: (message: string, kind?: 'success' | 'error' | 'info') => void;
   } = $props();
+
+  const statusLabels: Record<ToolStatus, string> = {
+    idea: 'Ideia',
+    development: 'Em desenvolvimento',
+    ready: 'Pronta',
+    archived: 'Arquivada',
+  };
+  const statusValues: ToolStatus[] = ['idea', 'development', 'ready', 'archived'];
 
   let query = $state('');
   let kindFilter = $state<InterfaceKind | 'all'>('all');
   let userFilter = $state<UserType | 'all'>('all');
   let categoryFilter = $state('all');
+  let statusFilter = $state<ToolStatus | 'all'>('all');
+  let collectionFilter = $state('all');
+  let tagFilter = $state('all');
+  let showArchived = $state(false);
+  let collectionsOpen = $state(false);
+  let favoriteBusy = $state('');
+
+  const entryFor = (id: string) => organization?.tools[id];
+  const statusFor = (id: string): ToolStatus => entryFor(id)?.status ?? 'development';
+  const isArchived = (id: string): boolean => statusFor(id) === 'archived';
+  const isFavorite = (id: string): boolean => Boolean(entryFor(id)?.favorite);
+  const collectionName = (id: string): string =>
+    organization?.collections.find((collection) => collection.id === id)?.name ?? id;
+
   let categories = $derived([...new Set(tools.map((tool) => tool.category))].sort());
-  let filtered = $derived(
-    tools.filter((tool) => {
-      const textMatches = searchableToolText(tool).includes(
-        query.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase(),
-      );
+  let allTags = $derived(
+    [...new Set(Object.values(organization?.tools ?? {}).flatMap((entry) => entry.tags))].sort((a, b) =>
+      a.localeCompare(b),
+    ),
+  );
+  let collectionOptions = $derived(organization?.collections ?? []);
+
+  function normalizedText(tool: Tool): string {
+    const entry = entryFor(tool.id);
+    return [
+      searchableToolText(tool),
+      ...(entry?.tags ?? []),
+      ...(entry?.collections ?? []).map(collectionName),
+      entry?.purpose ?? '',
+      entry?.howTo ?? '',
+      entry?.examples ?? '',
+      entry?.notes ?? '',
+      ...(entry?.pending ?? []).map((item) => item.text),
+    ]
+      .join(' ')
+      .normalize('NFD')
+      .replace(/\p{Diacritic}/gu, '')
+      .toLocaleLowerCase();
+  }
+
+  let filtered = $derived.by(() => {
+    const needle = query.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase().trim();
+    return tools.filter((tool) => {
+      const entry = entryFor(tool.id);
+      const status = entry?.status ?? 'development';
+      if (!showArchived && status === 'archived') return false;
+      const textMatches = !needle || normalizedText(tool).includes(needle);
       const kindMatches = kindFilter === 'all' || Boolean(tool.interfaces[kindFilter]);
       const userMatches = userFilter === 'all' || tool.users.includes(userFilter);
-      return textMatches && kindMatches && userMatches && (categoryFilter === 'all' || tool.category === categoryFilter);
-    }),
-  );
+      const statusMatches = statusFilter === 'all' || status === statusFilter;
+      const collectionMatches =
+        collectionFilter === 'all' || Boolean(entry?.collections.includes(collectionFilter));
+      const tagMatches = tagFilter === 'all' || Boolean(entry?.tags.includes(tagFilter));
+      return (
+        textMatches &&
+        kindMatches &&
+        userMatches &&
+        statusMatches &&
+        collectionMatches &&
+        tagMatches &&
+        (categoryFilter === 'all' || tool.category === categoryFilter)
+      );
+    });
+  });
+
+  let favoriteTools = $derived(filtered.filter((tool) => isFavorite(tool.id)));
+  let recentTools = $derived.by(() => {
+    const visible = new Map(filtered.map((tool) => [tool.id, tool]));
+    return recents
+      .map((item) => visible.get(item.toolId))
+      .filter((tool): tool is Tool => Boolean(tool));
+  });
 
   const kinds: Array<InterfaceKind | 'all'> = ['all', 'app', 'cli', 'mcp', 'skill'];
   const users: Array<UserType | 'all'> = ['all', 'human', 'agent'];
   const kindNames: Record<(typeof kinds)[number], string> = { all: 'Todos', ...interfaceLabels };
   const userNames: Record<(typeof users)[number], string> = { all: 'Todos', human: 'Humano', agent: 'Agente' };
+
+  function selectStatus(value: ToolStatus | 'all'): void {
+    statusFilter = value;
+    if (value === 'archived') showArchived = true;
+  }
+
+  function handleCardKey(event: KeyboardEvent, id: string): void {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      onOpen(id);
+    }
+  }
+
+  async function toggleFavorite(tool: Tool): Promise<void> {
+    favoriteBusy = tool.id;
+    try {
+      const view = await bindings.api.updateToolMeta(tool.id, { favorite: !isFavorite(tool.id) });
+      onOrgChange(view);
+    } catch (error) {
+      onToast(`Não foi possível alterar o favorito: ${errorMessage(error)}`, 'error');
+    } finally {
+      favoriteBusy = '';
+    }
+  }
 </script>
 
 <section class="catalog" aria-labelledby="catalog-heading">
@@ -44,6 +158,38 @@
     </div>
     <span class="count">{filtered.length} de {tools.length} ferramentas</span>
   </div>
+
+  {#if organization?.error}
+    <div class="org-error" role="alert">Arquivo de organização inválido: {organization.error}</div>
+  {/if}
+
+  {#if favoriteTools.length}
+    <section class="quick-section" aria-labelledby="favorites-heading">
+      <div class="quick-heading"><Star size={14} aria-hidden="true" /><h3 id="favorites-heading">Favoritos</h3></div>
+      <div class="quick-list">
+        {#each favoriteTools as tool (tool.id)}
+          <button class="quick-card" type="button" aria-label={`Abrir ${tool.name} (favorito)`} onclick={() => onOpen(tool.id)}>
+            <Star size={13} aria-hidden="true" /><span>{tool.name}</span>
+            <small class="status-badge" data-status={statusFor(tool.id)}>{statusLabels[statusFor(tool.id)]}</small>
+          </button>
+        {/each}
+      </div>
+    </section>
+  {/if}
+
+  {#if recentTools.length}
+    <section class="quick-section" aria-labelledby="recents-heading">
+      <div class="quick-heading"><h3 id="recents-heading">Recentes</h3></div>
+      <div class="quick-list">
+        {#each recentTools as tool (tool.id)}
+          <button class="quick-card" type="button" aria-label={`Abrir ${tool.name} (recente)`} onclick={() => onOpen(tool.id)}>
+            <span>{tool.name}</span>
+            <small class="status-badge" data-status={statusFor(tool.id)}>{statusLabels[statusFor(tool.id)]}</small>
+          </button>
+        {/each}
+      </div>
+    </section>
+  {/if}
 
   <div class="catalog-toolbar">
     <label class="search-field">
@@ -62,6 +208,31 @@
         {/each}
       </select>
     </label>
+    {#if collectionOptions.length}
+      <label class="category-filter">
+        <span class="sr-only">Filtrar por coleção</span>
+        <select bind:value={collectionFilter} aria-label="Filtrar por coleção">
+          <option value="all">Todas as coleções</option>
+          {#each collectionOptions as collection (collection.id)}
+            <option value={collection.id}>{collection.name}</option>
+          {/each}
+        </select>
+      </label>
+    {/if}
+    {#if allTags.length}
+      <label class="category-filter">
+        <span class="sr-only">Filtrar por tag</span>
+        <select bind:value={tagFilter} aria-label="Filtrar por tag">
+          <option value="all">Todas as tags</option>
+          {#each allTags as tag}
+            <option value={tag}>{tag}</option>
+          {/each}
+        </select>
+      </label>
+    {/if}
+    <button class="collection-button" type="button" onclick={() => (collectionsOpen = true)}>
+      <FolderOpen size={15} aria-hidden="true" /> Coleções
+    </button>
   </div>
 
   <div class="filter-groups">
@@ -87,22 +258,63 @@
         >{userNames[user]}</button>
       {/each}
     </div>
+    <div class="filter-group" aria-label="Filtrar por status">
+      <span>Status</span>
+      <button type="button" class="chip" aria-pressed={statusFilter === 'all'} onclick={() => selectStatus('all')}>Todos</button>
+      {#each statusValues as value}
+        <button type="button" class="chip" aria-pressed={statusFilter === value} onclick={() => selectStatus(value)}>
+          {statusLabels[value]}
+        </button>
+      {/each}
+    </div>
+    <label class="archived-toggle">
+      <input type="checkbox" bind:checked={showArchived} />
+      <span>Mostrar arquivadas</span>
+    </label>
   </div>
 
   {#if filtered.length}
     <div class="tool-grid">
       {#each filtered as tool (tool.id)}
-        <button class="tool-card" type="button" onclick={() => onOpen(tool.id)} aria-label={`Abrir ${tool.name}`}>
+        <div
+          class="tool-card"
+          role="button"
+          tabindex="0"
+          onclick={() => onOpen(tool.id)}
+          onkeydown={(event) => handleCardKey(event, tool.id)}
+          aria-label={`Abrir ${tool.name}`}
+        >
           <div class="card-topline">
             <span class="tool-icon" aria-hidden="true">{tool.name.slice(0, 1).toLocaleUpperCase()}</span>
-            {#if tool.warnings.length || issues.some((issue) => issue.toolId === tool.id)}
-              <span class="warning-indicator" title="A ferramenta possui avisos">
-                <TriangleAlert size={15} aria-label="Possui avisos" />
-              </span>
-            {/if}
+            <span class="card-top-actions">
+              {#if tool.warnings.length || issues.some((issue) => issue.toolId === tool.id)}
+                <span class="warning-indicator" title="A ferramenta possui avisos">
+                  <TriangleAlert size={15} aria-label="Possui avisos" />
+                </span>
+              {/if}
+              <button
+                class="favorite-button"
+                type="button"
+                aria-label={isFavorite(tool.id) ? `Remover dos favoritos ${tool.name}` : `Adicionar aos favoritos ${tool.name}`}
+                aria-pressed={isFavorite(tool.id)}
+                disabled={favoriteBusy === tool.id}
+                onclick={(event) => { event.stopPropagation(); void toggleFavorite(tool); }}
+              ><Star size={15} fill={isFavorite(tool.id) ? 'currentColor' : 'none'} /></button>
+            </span>
           </div>
           <span class="tool-name">{tool.name}</span>
           <span class="tool-description">{tool.description}</span>
+          <div class="status-line">
+            <span class="status-badge" data-status={statusFor(tool.id)}>{statusLabels[statusFor(tool.id)]}</span>
+            {#each entryFor(tool.id)?.collections ?? [] as id (id)}
+              <span class="collection-chip">{collectionName(id)}</span>
+            {/each}
+          </div>
+          {#if (entryFor(tool.id)?.tags.length ?? 0) > 0}
+            <div class="tag-line" aria-label="Tags">
+              {#each entryFor(tool.id)?.tags ?? [] as tag (tag)}<span class="tag-chip">{tag}</span>{/each}
+            </div>
+          {/if}
           <div class="card-meta">
             <span class="category">{tool.category}</span>
             <span>v{tool.version}</span>
@@ -116,7 +328,7 @@
             {#if tool.users.includes('human')}<span>Humano</span>{/if}
             {#if tool.users.includes('agent')}<span>Agente</span>{/if}
           </div>
-        </button>
+        </div>
       {/each}
     </div>
   {:else}
@@ -128,6 +340,16 @@
   {/if}
 </section>
 
+{#if collectionsOpen && organization}
+  <CollectionsDialog
+    {organization}
+    {bindings}
+    onClose={() => (collectionsOpen = false)}
+    {onOrgChange}
+    {onToast}
+  />
+{/if}
+
 <style>
   .catalog { width: min(100%, 1180px); margin: 0 auto; padding: 32px 36px 48px; }
   .section-heading { display: flex; align-items: end; justify-content: space-between; gap: 24px; margin-bottom: 24px; }
@@ -135,29 +357,54 @@
   h2 { margin-top: 5px; font-size: 25px; letter-spacing: -.03em; }
   .section-description { margin-top: 5px; color: var(--color-text-muted); }
   .count { padding: 6px 10px; color: var(--color-text-muted); border: 1px solid var(--color-border); border-radius: var(--radius-full); white-space: nowrap; font-size: 12px; }
-  .catalog-toolbar { display: flex; gap: 12px; }
+  .org-error { margin-bottom: 14px; padding: 10px 12px; border: 1px solid rgba(248,113,113,.25); border-radius: 8px; background: var(--color-danger-soft); color: var(--color-danger); font-size: 11px; }
+  .quick-section { margin-bottom: 16px; }
+  .quick-heading { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; color: var(--color-text-muted); }
+  .quick-heading h3 { font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+  :global(.quick-heading svg) { color: var(--color-accent-hover); }
+  .quick-list { display: flex; flex-wrap: wrap; gap: 8px; }
+  .quick-card { display: inline-flex; align-items: center; gap: 7px; min-height: 33px; padding: 0 11px; border: 1px solid var(--color-border); border-radius: var(--radius-full); background: var(--color-surface); color: var(--color-text-muted); font-size: 11px; }
+  .quick-card:hover { border-color: var(--color-border-strong); color: var(--color-text); }
+  :global(.quick-card svg) { color: var(--color-accent-hover); }
+  .quick-card .status-badge { margin: 0; }
+  .catalog-toolbar { display: flex; flex-wrap: wrap; gap: 10px; }
   .search-field, .category-filter { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 0 12px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text-muted); }
   .search-field { flex: 1; min-width: 180px; }
   input, select { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; }
   input::placeholder { color: var(--color-text-faint); }
   kbd { padding: 2px 6px; border: 1px solid var(--color-border-strong); border-radius: 4px; color: var(--color-text-faint); white-space: nowrap; font-size: 10px; }
   .category-filter select { width: auto; color: var(--color-text); }
+  .collection-button { display: inline-flex; align-items: center; gap: 7px; min-height: 42px; padding: 0 12px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text-muted); font-size: 11px; }
+  .collection-button:hover { border-color: var(--color-border-strong); color: var(--color-text); }
   .filter-groups { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px 24px; margin: 18px 0 22px; }
   .filter-group { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
   .filter-group > span { margin-right: 4px; color: var(--color-text-faint); font-size: 12px; }
+  .archived-toggle { display: inline-flex; align-items: center; gap: 7px; color: var(--color-text-muted); font-size: 11px; }
+  .archived-toggle input { accent-color: var(--color-accent); }
   .chip { padding: 5px 11px; border: 1px solid var(--color-border); border-radius: var(--radius-full); background: transparent; color: var(--color-text-muted); font-size: 12px; }
   .chip[aria-pressed='true'] { border-color: rgba(139,92,246,.52); background: var(--color-accent-soft); color: var(--color-text); }
   .tool-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(245px, 1fr)); gap: 14px; }
-  .tool-card { min-height: 230px; display: flex; flex-direction: column; align-items: stretch; padding: 18px; border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: linear-gradient(145deg, var(--color-surface), var(--color-bg-elevated)); color: inherit; text-align: left; transition: border-color var(--transition-fast), transform var(--transition-fast), box-shadow var(--transition-fast); }
-  .tool-card:hover { border-color: var(--color-border-strong); transform: translateY(-2px); box-shadow: var(--shadow-md); }
+  .tool-card { min-height: 230px; display: flex; flex-direction: column; align-items: stretch; padding: 18px; border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: linear-gradient(145deg, var(--color-surface), var(--color-bg-elevated)); color: inherit; text-align: left; cursor: pointer; transition: border-color var(--transition-fast), transform var(--transition-fast), box-shadow var(--transition-fast); }
+  .tool-card:hover, .tool-card:focus-visible { border-color: var(--color-border-strong); transform: translateY(-2px); box-shadow: var(--shadow-md); }
   .card-topline { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+  .card-top-actions { display: flex; align-items: center; gap: 5px; }
   .tool-icon { display: grid; place-items: center; width: 38px; height: 38px; border: 1px solid rgba(167,139,250,.2); border-radius: 11px; background: var(--color-accent-soft); color: var(--color-accent-hover); font-weight: 700; }
   .warning-indicator { color: var(--color-warning); }
+  .favorite-button { display: grid; place-items: center; width: 28px; height: 28px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--color-text-faint); }
+  .favorite-button:hover { border-color: var(--color-border); color: var(--color-accent-hover); }
+  .favorite-button[aria-pressed='true'] { color: var(--color-accent-hover); }
   .tool-name { font-size: 16px; font-weight: 600; }
   .tool-description { display: -webkit-box; min-height: 42px; overflow: hidden; margin-top: 5px; color: var(--color-text-muted); font-size: 12px; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
-  .card-meta { display: flex; justify-content: space-between; margin-top: 15px; color: var(--color-text-faint); font-size: 11px; }
+  .status-line, .tag-line { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 10px; }
+  .status-badge { padding: 2px 7px; border: 1px solid var(--color-border); border-radius: 5px; color: var(--color-text-muted); font-size: 9px; }
+  .status-badge[data-status='idea'] { color: var(--color-info); }
+  .status-badge[data-status='ready'] { color: var(--color-success); }
+  .status-badge[data-status='archived'] { color: var(--color-warning); }
+  .collection-chip { padding: 2px 7px; border-radius: 5px; background: var(--color-surface-2); color: var(--color-text-muted); font-size: 9px; }
+  .tag-chip { padding: 2px 7px; border-radius: var(--radius-full); background: var(--color-accent-soft); color: var(--color-accent-hover); font-size: 9px; }
+  .card-meta { display: flex; justify-content: space-between; margin-top: 13px; color: var(--color-text-faint); font-size: 11px; }
   .category { color: var(--color-accent-hover); }
-  .badges, .users { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .badges, .users { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
   .badge, .users span { padding: 2px 7px; border: 1px solid var(--color-border); border-radius: 5px; color: var(--color-text-muted); font-size: 10px; }
   .users { margin-top: 8px; }
   .users span { border: 0; padding-left: 0; color: var(--color-text-faint); }
