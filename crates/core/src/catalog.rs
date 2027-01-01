@@ -4,9 +4,8 @@
 use crate::error::{CoreError, Result};
 use crate::manifest::validate_card;
 use crate::model::{IssueSeverity, ToolCard};
-use crate::paths::is_valid_tool_id;
+use crate::paths::{atomic_write_file, is_valid_tool_id, strip_utf8_bom};
 use serde::{Deserialize, Serialize};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const CATALOG_SCHEMA_VERSION: u32 = 1;
@@ -60,7 +59,7 @@ pub fn load_catalog(data_dir: &Path) -> Result<CatalogFile> {
     let bytes = std::fs::read(&path)?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| CoreError::InvalidConfig("catalog.json não está em UTF-8 válido".into()))?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let text = strip_utf8_bom(text);
     let mut catalog: CatalogFile = serde_json::from_str(text)?;
     catalog.schema_version = CATALOG_SCHEMA_VERSION;
     for entry in &mut catalog.entries {
@@ -74,10 +73,7 @@ pub fn load_catalog(data_dir: &Path) -> Result<CatalogFile> {
 /// Persiste `<data_dir>/catalog.json` atomicamente (arquivo temporário no mesmo diretório + rename).
 /// Fichas externas com `category` legado são normalizadas (valor mesclado em `tags`, `category: None`).
 pub fn save_catalog(data_dir: &Path, catalog: &CatalogFile) -> Result<()> {
-    std::fs::create_dir_all(data_dir)?;
     let path = catalog_path(data_dir);
-    let tmp_name = format!(".{CATALOG_FILE_NAME}.{}.tmp", uuid::Uuid::new_v4());
-    let tmp_path = data_dir.join(tmp_name);
 
     let mut normalized = catalog.clone();
     for entry in &mut normalized.entries {
@@ -88,18 +84,7 @@ pub fn save_catalog(data_dir: &Path, catalog: &CatalogFile) -> Result<()> {
 
     let mut payload = serde_json::to_vec_pretty(&normalized)?;
     payload.push(b'\n');
-
-    {
-        let mut file = std::fs::File::create(&tmp_path)?;
-        file.write_all(&payload)?;
-        file.sync_all()?;
-    }
-
-    if let Err(err) = std::fs::rename(&tmp_path, &path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(CoreError::Io(err));
-    }
-    Ok(())
+    atomic_write_file(&path, &payload, None)
 }
 
 /// Busca uma entrada pelo `id`.

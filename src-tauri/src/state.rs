@@ -1,6 +1,5 @@
-//! Estado gerenciado da casca Tauri: paths, `Core` aberto em background e encerramento.
+//! Estado gerenciado da casca Tauri: `Core` aberto em background e encerramento.
 
-use crate::paths::AppPaths;
 use jysnexus_core::error::CoreError;
 use jysnexus_core::Core;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,7 +7,6 @@ use std::sync::{Arc, RwLock};
 use tokio::sync::Notify;
 
 struct Inner {
-    paths: AppPaths,
     core: RwLock<Option<Arc<Core>>>,
     open_error: RwLock<Option<String>>,
     ready: Notify,
@@ -22,20 +20,15 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(paths: AppPaths) -> Self {
+    pub fn new() -> Self {
         Self {
             inner: Arc::new(Inner {
-                paths,
                 core: RwLock::new(None),
                 open_error: RwLock::new(None),
                 ready: Notify::new(),
                 shutdown_done: AtomicBool::new(false),
             }),
         }
-    }
-
-    pub fn paths(&self) -> &AppPaths {
-        &self.inner.paths
     }
 
     /// Marca o core como pronto e acorda comandos que aguardavam a abertura.

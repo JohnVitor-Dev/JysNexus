@@ -7,8 +7,7 @@ use jysnexus_core::model::{
     RunLogEntry, RunRecord, Tool, ToolCard, ToolDoc, ToolSnapshot,
 };
 use jysnexus_core::organization::{
-    CollectionInput, OrganizationView, SearchHit, ToolOrgPatch, ToolPageInput, PREF_EDITOR_ARGV,
-    PREF_TERMINAL_ARGV,
+    CollectionInput, OrganizationView, SearchHit, ToolOrgPatch, ToolPageInput,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -31,14 +30,12 @@ pub fn ping() -> &'static str {
 
 #[tauri::command]
 pub async fn list_tools(state: State<'_, AppState>) -> Result<ToolSnapshot, CoreError> {
-    let core = state.core().await?;
-    core.list_tools().await
+    state.core().await?.list_tools().await
 }
 
 #[tauri::command]
 pub async fn rescan_tools(state: State<'_, AppState>) -> Result<ToolSnapshot, CoreError> {
-    let core = state.core().await?;
-    core.rescan().await
+    state.core().await?.rescan().await
 }
 
 #[tauri::command]
@@ -46,8 +43,7 @@ pub async fn read_tool_doc(
     tool_id: String,
     state: State<'_, AppState>,
 ) -> Result<ToolDoc, CoreError> {
-    let core = state.core().await?;
-    core.read_doc(&tool_id).await
+    state.core().await?.read_doc(&tool_id).await
 }
 
 #[tauri::command]
@@ -67,8 +63,7 @@ pub async fn inspect_folder(
     path: String,
     state: State<'_, AppState>,
 ) -> Result<FolderInspection, CoreError> {
-    let core = state.core().await?;
-    core.inspect_folder(Path::new(&path)).await
+    state.core().await?.inspect_folder(Path::new(&path)).await
 }
 
 #[tauri::command]
@@ -76,8 +71,7 @@ pub async fn add_tool(
     input: AddToolInput,
     state: State<'_, AppState>,
 ) -> Result<Tool, CoreError> {
-    let core = state.core().await?;
-    core.add_tool(input).await
+    state.core().await?.add_tool(input).await
 }
 
 #[tauri::command]
@@ -86,17 +80,12 @@ pub async fn update_tool_card(
     card: ToolCard,
     state: State<'_, AppState>,
 ) -> Result<Tool, CoreError> {
-    let core = state.core().await?;
-    core.update_tool_card(&tool_id, card).await
+    state.core().await?.update_tool_card(&tool_id, card).await
 }
 
 #[tauri::command]
-pub async fn remove_tool(
-    tool_id: String,
-    state: State<'_, AppState>,
-) -> Result<(), CoreError> {
-    let core = state.core().await?;
-    let _ = core.remove_tool(&tool_id).await?;
+pub async fn remove_tool(tool_id: String, state: State<'_, AppState>) -> Result<(), CoreError> {
+    let _ = state.core().await?.remove_tool(&tool_id).await?;
     Ok(())
 }
 
@@ -110,12 +99,7 @@ pub async fn open_tool_action(
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), CoreError> {
-    let core = state.core().await?;
-    let target =
-        tokio::task::spawn_blocking(move || core.resolve_open_target(&tool_id))
-            .await
-            .map_err(|err| internal("open_tool_action", err))??;
-
+    let target = state.core().await?.resolve_open_target(&tool_id).await?;
     if target.starts_with("http://") || target.starts_with("https://") {
         app.opener()
             .open_url(target, None::<&str>)
@@ -132,14 +116,12 @@ pub async fn run_tool_action(
     request: RunActionRequest,
     state: State<'_, AppState>,
 ) -> Result<RunRecord, CoreError> {
-    let core = state.core().await?;
-    core.run_tool_action(request).await
+    state.core().await?.run_tool_action(request).await
 }
 
 #[tauri::command]
 pub async fn stop_run(run_id: String, state: State<'_, AppState>) -> Result<RunRecord, CoreError> {
-    let core = state.core().await?;
-    core.stop_run(&run_id).await
+    state.core().await?.stop_run(&run_id).await
 }
 
 #[tauri::command]
@@ -147,8 +129,7 @@ pub async fn get_run_logs(
     run_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<RunLogEntry>, CoreError> {
-    let core = state.core().await?;
-    core.get_run_logs(&run_id).await
+    state.core().await?.get_run_logs(&run_id).await
 }
 
 #[tauri::command]
@@ -156,8 +137,7 @@ pub async fn get_latest_run(
     tool_id: String,
     state: State<'_, AppState>,
 ) -> Result<Option<RunRecord>, CoreError> {
-    let core = state.core().await?;
-    core.get_latest_run(&tool_id).await
+    state.core().await?.get_latest_run(&tool_id).await
 }
 
 // ---------------------------------------------------------------------------
@@ -169,10 +149,7 @@ pub async fn list_activations(
     tool_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<ActivationStatus>, CoreError> {
-    let core = state.core().await?;
-    tokio::task::spawn_blocking(move || core.list_activations(&tool_id))
-        .await
-        .map_err(|err| internal("list_activations", err))?
+    state.core().await?.list_activations(&tool_id).await
 }
 
 #[tauri::command]
@@ -181,10 +158,7 @@ pub async fn apply_mcp_config(
     agent: Agent,
     state: State<'_, AppState>,
 ) -> Result<ActivationStatus, CoreError> {
-    let core = state.core().await?;
-    tokio::task::spawn_blocking(move || core.apply_mcp_config(&tool_id, agent))
-        .await
-        .map_err(|err| internal("apply_mcp_config", err))?
+    state.core().await?.apply_mcp_config(&tool_id, agent).await
 }
 
 #[tauri::command]
@@ -193,10 +167,7 @@ pub async fn remove_mcp_config(
     agent: Agent,
     state: State<'_, AppState>,
 ) -> Result<ActivationStatus, CoreError> {
-    let core = state.core().await?;
-    tokio::task::spawn_blocking(move || core.remove_mcp_config(&tool_id, agent))
-        .await
-        .map_err(|err| internal("remove_mcp_config", err))?
+    state.core().await?.remove_mcp_config(&tool_id, agent).await
 }
 
 #[tauri::command]
@@ -205,10 +176,7 @@ pub async fn install_skill(
     agent: Agent,
     state: State<'_, AppState>,
 ) -> Result<ActivationStatus, CoreError> {
-    let core = state.core().await?;
-    tokio::task::spawn_blocking(move || core.install_skill(&tool_id, agent))
-        .await
-        .map_err(|err| internal("install_skill", err))?
+    state.core().await?.install_skill(&tool_id, agent).await
 }
 
 #[tauri::command]
@@ -217,10 +185,11 @@ pub async fn copy_skill(
     target_dir: String,
     state: State<'_, AppState>,
 ) -> Result<String, CoreError> {
-    let core = state.core().await?;
-    tokio::task::spawn_blocking(move || core.copy_skill(&tool_id, Path::new(&target_dir)))
+    state
+        .core()
+        .await?
+        .copy_skill(&tool_id, Path::new(&target_dir))
         .await
-        .map_err(|err| internal("copy_skill", err))?
 }
 
 #[tauri::command]
@@ -229,10 +198,7 @@ pub async fn remove_skill(
     agent: Agent,
     state: State<'_, AppState>,
 ) -> Result<ActivationStatus, CoreError> {
-    let core = state.core().await?;
-    tokio::task::spawn_blocking(move || core.remove_skill(&tool_id, agent))
-        .await
-        .map_err(|err| internal("remove_skill", err))?
+    state.core().await?.remove_skill(&tool_id, agent).await
 }
 
 // ---------------------------------------------------------------------------
@@ -243,8 +209,7 @@ pub async fn remove_skill(
 pub async fn get_preferences(
     state: State<'_, AppState>,
 ) -> Result<BTreeMap<String, String>, CoreError> {
-    let core = state.core().await?;
-    core.get_preferences().await
+    state.core().await?.get_preferences().await
 }
 
 #[tauri::command]
@@ -258,18 +223,12 @@ pub async fn set_preference(
             "chave de preferência inválida (1 a 64 caracteres)".to_string(),
         ));
     }
-    let core = state.core().await?;
-    core.set_preference(&key, &value).await
+    state.core().await?.set_preference(&key, &value).await
 }
 
 #[tauri::command]
 pub async fn get_organization(state: State<'_, AppState>) -> Result<OrganizationView, CoreError> {
-    let core = state.core().await?;
-    // Garante que a primeira varredura terminou antes de classificar ferramentas vs. órfãos.
-    let _ = core.list_tools().await?;
-    tokio::task::spawn_blocking(move || core.organization())
-        .await
-        .map_err(|err| internal("get_organization", err))
+    state.core().await?.organization().await
 }
 
 #[tauri::command]
@@ -278,10 +237,7 @@ pub async fn update_tool_meta(
     patch: ToolOrgPatch,
     state: State<'_, AppState>,
 ) -> Result<OrganizationView, CoreError> {
-    let core = state.core().await?;
-    tokio::task::spawn_blocking(move || core.update_tool_meta(&tool_id, &patch))
-        .await
-        .map_err(|err| internal("update_tool_meta", err))?
+    state.core().await?.update_tool_meta(&tool_id, patch).await
 }
 
 #[tauri::command]
@@ -290,10 +246,7 @@ pub async fn update_tool_page(
     page: ToolPageInput,
     state: State<'_, AppState>,
 ) -> Result<OrganizationView, CoreError> {
-    let core = state.core().await?;
-    tokio::task::spawn_blocking(move || core.update_tool_page(&tool_id, &page))
-        .await
-        .map_err(|err| internal("update_tool_page", err))?
+    state.core().await?.update_tool_page(&tool_id, page).await
 }
 
 #[tauri::command]
@@ -302,10 +255,7 @@ pub async fn set_tool_relations(
     uses: Vec<String>,
     state: State<'_, AppState>,
 ) -> Result<OrganizationView, CoreError> {
-    let core = state.core().await?;
-    tokio::task::spawn_blocking(move || core.set_tool_relations(&tool_id, &uses))
-        .await
-        .map_err(|err| internal("set_tool_relations", err))?
+    state.core().await?.set_tool_relations(&tool_id, uses).await
 }
 
 #[tauri::command]
@@ -313,10 +263,7 @@ pub async fn create_collection(
     input: CollectionInput,
     state: State<'_, AppState>,
 ) -> Result<OrganizationView, CoreError> {
-    let core = state.core().await?;
-    tokio::task::spawn_blocking(move || core.create_collection(&input))
-        .await
-        .map_err(|err| internal("create_collection", err))?
+    state.core().await?.create_collection(input).await
 }
 
 #[tauri::command]
@@ -325,10 +272,11 @@ pub async fn update_collection(
     input: CollectionInput,
     state: State<'_, AppState>,
 ) -> Result<OrganizationView, CoreError> {
-    let core = state.core().await?;
-    tokio::task::spawn_blocking(move || core.update_collection(&collection_id, &input))
+    state
+        .core()
+        .await?
+        .update_collection(&collection_id, input)
         .await
-        .map_err(|err| internal("update_collection", err))?
 }
 
 #[tauri::command]
@@ -336,10 +284,7 @@ pub async fn delete_collection(
     collection_id: String,
     state: State<'_, AppState>,
 ) -> Result<OrganizationView, CoreError> {
-    let core = state.core().await?;
-    tokio::task::spawn_blocking(move || core.delete_collection(&collection_id))
-        .await
-        .map_err(|err| internal("delete_collection", err))?
+    state.core().await?.delete_collection(&collection_id).await
 }
 
 #[tauri::command]
@@ -348,10 +293,7 @@ pub async fn relink_orphan(
     new_id: String,
     state: State<'_, AppState>,
 ) -> Result<OrganizationView, CoreError> {
-    let core = state.core().await?;
-    tokio::task::spawn_blocking(move || core.relink_orphan(&old_id, &new_id))
-        .await
-        .map_err(|err| internal("relink_orphan", err))?
+    state.core().await?.relink_orphan(&old_id, &new_id).await
 }
 
 #[tauri::command]
@@ -359,18 +301,12 @@ pub async fn delete_orphan(
     orphan_id: String,
     state: State<'_, AppState>,
 ) -> Result<OrganizationView, CoreError> {
-    let core = state.core().await?;
-    tokio::task::spawn_blocking(move || core.delete_orphan(&orphan_id))
-        .await
-        .map_err(|err| internal("delete_orphan", err))?
+    state.core().await?.delete_orphan(&orphan_id).await
 }
 
 #[tauri::command]
 pub async fn get_recent_tools(state: State<'_, AppState>) -> Result<Vec<RecentTool>, CoreError> {
-    let core = state.core().await?;
-    tokio::task::spawn_blocking(move || core.recent_tools())
-        .await
-        .map_err(|err| internal("get_recent_tools", err))?
+    state.core().await?.recent_tools().await
 }
 
 #[tauri::command]
@@ -378,10 +314,7 @@ pub async fn mark_tool_opened(
     tool_id: String,
     state: State<'_, AppState>,
 ) -> Result<(), CoreError> {
-    let core = state.core().await?;
-    tokio::task::spawn_blocking(move || core.mark_tool_opened(&tool_id))
-        .await
-        .map_err(|err| internal("mark_tool_opened", err))?
+    state.core().await?.mark_tool_opened(&tool_id).await
 }
 
 #[tauri::command]
@@ -390,26 +323,11 @@ pub async fn search_catalog(
     include_archived: bool,
     state: State<'_, AppState>,
 ) -> Result<Vec<SearchHit>, CoreError> {
-    let core = state.core().await?;
-    core.search_catalog(query, include_archived).await
-}
-
-async fn spawn_shortcut(
-    state: &AppState,
-    tool_id: String,
-    preference_key: &'static str,
-) -> Result<(), CoreError> {
-    let core = state.core().await?;
-    let resolved =
-        tokio::task::spawn_blocking(move || core.resolve_shortcut(&tool_id, preference_key))
-            .await
-            .map_err(|err| internal("atalho", err))??;
-    let mut command = std::process::Command::new(&resolved.program);
-    command.args(&resolved.args).current_dir(&resolved.cwd);
-    command
-        .spawn()
-        .map_err(|err| CoreError::Internal(format!("não foi possível abrir o atalho: {err}")))?;
-    Ok(())
+    state
+        .core()
+        .await?
+        .search_catalog(query, include_archived)
+        .await
 }
 
 #[tauri::command]
@@ -418,11 +336,7 @@ pub async fn open_tool_folder(
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), CoreError> {
-    let core = state.core().await?;
-    let _ = core.list_tools().await?;
-    let dir = tokio::task::spawn_blocking(move || core.resolve_tool_dir(&tool_id))
-        .await
-        .map_err(|err| internal("open_tool_folder", err))??;
+    let dir = state.core().await?.resolve_tool_dir(&tool_id).await?;
     app.opener()
         .open_path(dir.to_string_lossy().into_owned(), None::<&str>)
         .map_err(|err| CoreError::Internal(format!("não foi possível abrir a pasta: {err}")))
@@ -433,7 +347,8 @@ pub async fn open_tool_editor(
     tool_id: String,
     state: State<'_, AppState>,
 ) -> Result<(), CoreError> {
-    spawn_shortcut(&state, tool_id, PREF_EDITOR_ARGV).await
+    let _ = state.core().await?.open_tool_editor(&tool_id).await?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -441,5 +356,6 @@ pub async fn open_tool_terminal(
     tool_id: String,
     state: State<'_, AppState>,
 ) -> Result<(), CoreError> {
-    spawn_shortcut(&state, tool_id, PREF_TERMINAL_ARGV).await
+    let _ = state.core().await?.open_tool_terminal(&tool_id).await?;
+    Ok(())
 }

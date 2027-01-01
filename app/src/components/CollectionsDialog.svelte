@@ -3,6 +3,7 @@
   import type { OrganizationView } from '../lib/api';
   import type { AppBindings } from '../lib/bindings';
   import { errorMessage } from '../lib/api';
+  import { safeHexColor } from '../lib/presentation';
   import ModalFrame from './ModalFrame.svelte';
 
   let {
@@ -89,13 +90,13 @@
   }
 </script>
 
-<ModalFrame title="Coleções" {onClose}>
+<ModalFrame title="Coleções" closeDisabled={busy} {onClose}>
   <div class="collections-content">
     {#if organization.collections.length}
       <ul class="collection-list">
         {#each organization.collections as collection (collection.id)}
           <li>
-            <span class="dot" style={`background:${collection.color || 'var(--color-accent)'}`} aria-hidden="true"></span>
+            <span class="dot" style:background={safeHexColor(collection.color) ?? 'var(--color-accent)'} aria-hidden="true"></span>
             <div class="collection-copy">
               <strong>{collection.name} <small>{collection.id}</small></strong>
               {#if collection.description}<span>{collection.description}</span>{/if}
@@ -149,43 +150,28 @@
 </ModalFrame>
 
 <style>
-  .collections-content { padding: 18px 22px 22px; display: grid; gap: 18px; }
-  .collection-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
-  .collection-list li { display: flex; align-items: center; gap: 10px; padding: 9px 11px; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-surface); }
+  .collections-content { padding: 20px 24px 24px; display: grid; gap: 20px; }
+  .collection-list { display: grid; gap: 9px; margin: 0; padding: 0; list-style: none; }
+  .collection-list li { display: flex; align-items: center; min-height: 56px; gap: 10px; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: 10px; background: rgba(23,26,34,.72); }
   .dot { width: 11px; height: 11px; flex: 0 0 auto; border-radius: 50%; }
-  .collection-copy { display: grid; gap: 2px; min-width: 0; flex: 1; font-size: 12px; }
-  .collection-copy span { color: var(--color-text-muted); font-size: 11px; }
+  .collection-copy { display: grid; gap: 3px; min-width: 0; flex: 1; font-size: 13px; }
+  .collection-copy span { color: var(--color-text-muted); font-size: 12px; line-height: 1.45; }
   .collection-copy small { color: var(--color-text-faint); font: 10px var(--font-mono); }
-  .collection-actions { display: flex; align-items: center; gap: 4px; }
-  .icon-button { display: grid; place-items: center; width: 28px; height: 28px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--color-text-muted); }
+  .collection-actions { display: flex; align-items: center; gap: 5px; }
+  .icon-button { display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--color-text-muted); }
   .icon-button:hover { border-color: var(--color-border); color: var(--color-text); }
-  .collection-form { display: grid; gap: 11px; padding-top: 14px; border-top: 1px solid var(--color-border); }
-  .collection-form h3 { font-size: 14px; }
-  .field { display: grid; gap: 5px; color: var(--color-text-muted); font-size: 11px; }
-  .field input[type='text'] { min-height: 35px; padding: 7px 9px; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-bg-elevated); color: var(--color-text); }
-  .color-field input { width: 54px; height: 32px; padding: 2px; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-bg-elevated); }
+  .collection-form { display: grid; gap: 13px; padding-top: 18px; border-top: 1px solid var(--color-border); }
+  .collection-form h3 { font-size: 15px; }
+  .field { display: grid; gap: 7px; color: var(--color-text-muted); font-size: 12px; }
+  .field input[type='text'] { min-height: 39px; padding: 7px 9px; border: 1px solid var(--color-border-strong); border-radius: 8px; background: rgba(15,17,23,.72); color: var(--color-text); font-size: 12px; }
+  .field input[type='text']:focus { border-color: var(--color-accent-hover); box-shadow: 0 0 0 3px rgba(139,92,246,.11); outline: none; }
+  .color-field input { width: 60px; height: 36px; padding: 2px; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-bg-elevated); }
   .form-error { color: var(--color-danger); font-size: 11px; }
-  .form-actions { display: flex; justify-content: flex-end; gap: 8px; }
-  .button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 0 11px; border: 1px solid var(--color-border); border-radius: 7px; font-size: 11px; font-weight: 600; }
+  .form-actions { display: flex; justify-content: flex-end; gap: 9px; }
+  .button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 38px; padding: 0 11px; border: 1px solid var(--color-border); border-radius: 9px; font-size: 12px; font-weight: 600; }
   .button:disabled { opacity: .45; cursor: not-allowed; }
   .button.primary { border-color: var(--color-accent); background: var(--color-accent); color: white; }
   .button.secondary { background: var(--color-surface-2); color: var(--color-text); }
   .button.danger { border-color: rgba(248,113,113,.4); background: var(--color-danger-soft); color: var(--color-danger); }
   .muted { color: var(--color-text-muted); font-size: 12px; }
-  .collections-content { gap: 20px; padding: 20px 24px 24px; }
-  .collection-list { gap: 9px; }
-  .collection-list li { min-height: 56px; padding: 10px 12px; border-radius: 10px; background: rgba(23,26,34,.72); }
-  .collection-copy { gap: 3px; font-size: 13px; }
-  .collection-copy span { font-size: 12px; line-height: 1.45; }
-  .collection-actions { gap: 5px; }
-  .icon-button { width: 32px; height: 32px; border-radius: 8px; }
-  .collection-form { gap: 13px; padding-top: 18px; }
-  .collection-form h3 { font-size: 15px; }
-  .field { gap: 7px; font-size: 12px; }
-  .field input[type='text'] { min-height: 39px; border-color: var(--color-border-strong); border-radius: 8px; background: rgba(15,17,23,.72); font-size: 12px; }
-  .field input[type='text']:focus { border-color: var(--color-accent-hover); box-shadow: 0 0 0 3px rgba(139,92,246,.11); outline: none; }
-  .color-field input { width: 60px; height: 36px; border-radius: 8px; }
-  .form-actions { gap: 9px; }
-  .button { min-height: 38px; border-radius: 9px; font-size: 12px; }
-  .muted { font-size: 12px; }
 </style>

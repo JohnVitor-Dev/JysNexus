@@ -1,7 +1,5 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { marked } from 'marked';
-  import DOMPurify from 'dompurify';
   import {
     ArrowLeft,
     Check,
@@ -34,9 +32,11 @@
   } from '../lib/api';
   import type { AppBindings } from '../lib/bindings';
   import { errorMessage } from '../lib/api';
-  import { formatArgv, toolStatusLabels, toolTypeLabels, trapFocus } from '../lib/presentation';
+  import { renderSafeMarkdown } from '../lib/markdown';
+  import { formatArgv, runStatusLabel, toolStatusLabels, toolTypeLabels } from '../lib/presentation';
   import AddToolDialog from './AddToolDialog.svelte';
   import ModalFrame from './ModalFrame.svelte';
+  import ToolLogsPanel from './ToolLogsPanel.svelte';
   import ToolOrganization from './ToolOrganization.svelte';
 
   let {
@@ -117,9 +117,6 @@
   let logs = $state<LogEntry[]>([]);
   let runError = $state('');
   let runBusy = $state(false);
-  let scrollContainer = $state<HTMLDivElement>();
-  let followLogs = $state(true);
-  let visibleLogs = $derived(logs.slice(-5000));
 
   // Integrações MCP e Skill
   let activationList = $state<ActivationStatus[]>([]);
@@ -127,9 +124,13 @@
   let actionBusy = $state(false);
   let copiedMcp = $state(false);
 
+  // Controle de sequência para respostas assíncronas
+  let docSeq = 0;
+  let runSeq = 0;
+  let activationSeq = 0;
+
   // Confirmação simples
   let confirmModal = $state<ConfirmModal | null>(null);
-  let confirmDialog = $state<HTMLElement | null>(null);
 
   const hasOpenAction = $derived(Boolean(tool.actions.open?.path || tool.actions.open?.command?.length));
   const hasRunAction = $derived(Boolean(tool.actions.run?.command?.length));
@@ -189,6 +190,7 @@
     void loadDoc();
     if (hasExecutableAction) void loadLatestRun();
     if (hasMcpAction || hasSkillAction) void loadActivations();
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     bindings.events
       .subscribe({
@@ -201,9 +203,19 @@
           if (next.toolId === tool.id) run = next;
         },
       })
-      .then((stop) => (unlisten = stop))
-      .catch((error) => onToast(`Não foi possível acompanhar eventos: ${errorMessage(error)}`, 'error'));
-    return () => unlisten?.();
+      .then((stop) => {
+        if (disposed) stop();
+        else unlisten = stop;
+      })
+      .catch((error) => {
+        if (!disposed) {
+          onToast(`Não foi possível acompanhar eventos: ${errorMessage(error)}`, 'error');
+        }
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   });
 
   $effect(() => {
@@ -214,9 +226,7 @@
       tool.actions.skill?.instructions ?? '',
     ];
     let cancelled = false;
-    Promise.all(
-      texts.map(async (text) => (text.trim() ? DOMPurify.sanitize(await marked.parse(text)) : '')),
-    )
+    Promise.all(texts.map((text) => renderSafeMarkdown(text)))
       .then(([n, inst, mcp, sk]) => {
         if (cancelled) return;
         notesHtml = n;
@@ -224,7 +234,8 @@
         mcpHtml = mcp;
         skillHtml = sk;
       })
-      .catch(() => {
+      .catch((error) => {
+        console.error('[jysnexus] falha ao renderizar markdown da ficha:', error);
         if (!cancelled) {
           notesHtml = '';
           installHtml = '';
@@ -237,52 +248,55 @@
     };
   });
 
-  $effect(() => {
-    if (!followLogs || !scrollContainer) return;
-    void visibleLogs;
-    requestAnimationFrame(() => {
-      if (scrollContainer) scrollContainer.scrollTop = scrollContainer.scrollHeight;
-    });
-  });
-
   async function loadDoc(): Promise<void> {
+    const seq = ++docSeq;
     docLoading = true;
     docError = '';
     try {
       const doc = await bindings.api.readToolDoc(tool.id);
-      const rendered = await marked.parse(doc.content);
-      docHtml = DOMPurify.sanitize(rendered);
+      const rendered = await renderSafeMarkdown(doc.content);
+      if (seq !== docSeq) return;
+      docHtml = rendered;
       docSource = doc.source;
     } catch (error) {
+      if (seq !== docSeq) return;
       docError = errorMessage(error);
     } finally {
-      docLoading = false;
+      if (seq === docSeq) docLoading = false;
     }
   }
 
   async function loadLatestRun(): Promise<void> {
+    const seq = ++runSeq;
     try {
       const latest = await bindings.api.getLatestRun(tool.id);
-      if (!latest) return;
+      if (seq !== runSeq || !latest) return;
       run = latest;
+      const persisted = await bindings.api.getRunLogs(latest.id);
+      if (seq !== runSeq) return;
       logs = mergeLogs(
-        await bindings.api.getRunLogs(latest.id),
+        persisted,
         logs.filter((entry) => entry.runId === latest.id),
       ).slice(-5000);
     } catch (error) {
+      if (seq !== runSeq) return;
       onToast(`Não foi possível carregar a última execução: ${errorMessage(error)}`, 'error');
     }
   }
 
   async function loadActivations(): Promise<void> {
+    const seq = ++activationSeq;
     activationLoading = true;
     try {
-      activationList = await bindings.api.listActivations(tool.id);
+      const list = await bindings.api.listActivations(tool.id);
+      if (seq !== activationSeq) return;
+      activationList = list;
     } catch (error) {
+      if (seq !== activationSeq) return;
       activationList = [];
       onToast(`Não foi possível carregar as integrações: ${errorMessage(error)}`, 'error');
     } finally {
-      activationLoading = false;
+      if (seq === activationSeq) activationLoading = false;
     }
   }
 
@@ -493,11 +507,6 @@
     runError = '';
   }
 
-  function handleConfirmKeys(event: KeyboardEvent): void {
-    trapFocus(event, confirmDialog);
-    if (event.key === 'Escape') cancelConfirm();
-  }
-
   function handleWindowClick(event: MouseEvent): void {
     if (!menuOpen || !menuContainer) return;
     if (event.target instanceof Node && !menuContainer.contains(event.target)) {
@@ -509,24 +518,6 @@
     if (menuOpen && event.key === 'Escape') {
       menuOpen = false;
     }
-  }
-
-  function onLogScroll(): void {
-    if (!scrollContainer) return;
-    const atBottom =
-      scrollContainer.scrollHeight - scrollContainer.scrollTop - scrollContainer.clientHeight < 40;
-    followLogs = atBottom;
-  }
-
-  function runStatusLabel(status: RunRecord['status'] | undefined): string {
-    const labels: Record<RunRecord['status'], string> = {
-      running: 'Em execução',
-      exited: 'Concluída',
-      failed: 'Falhou',
-      stopped: 'Parada',
-      interrupted: 'Interrompida',
-    };
-    return status ? labels[status] : 'Nenhuma execução ainda';
   }
 
   function activationLabel(state: ActivationStatus['state'] | undefined): string {
@@ -994,49 +985,16 @@
         {onOrgChange}
       />
     {:else if activeTab === 'logs'}
-      <div class="run-panel">
-        <div class="run-controls">
-          <div>
-            <h3>Logs de execução</h3>
-            <p class="muted">Saída capturada em texto puro (sem shell implícito).</p>
-          </div>
-          <div class="run-controls-right">
-            <span class="run-status" data-status={run?.status || 'idle'}><i></i>{runStatusLabel(run?.status)}</span>
-            {#if hasRunAction}
-              <button class="button secondary" type="button" disabled={runBusy || run?.status === 'running'} onclick={() => requestRunAction('run')}>
-                <Play size={14} aria-hidden="true" /> {tool.actions.run?.label || 'Rodar'}
-              </button>
-            {/if}
-            <button class="button secondary" type="button" onclick={stopRun} disabled={!run || run.status !== 'running' || runBusy}>
-              <Square size={14} aria-hidden="true" /> Parar
-            </button>
-          </div>
-        </div>
-        {#if runError}<p class="run-error" role="alert">{runError}</p>{/if}
-        <div class="console-heading"><strong>Saída da execução</strong><span>{visibleLogs.length} linhas</span></div>
-        <div bind:this={scrollContainer} class="console" role="log" aria-live="polite" aria-label="Logs da execução" onscroll={onLogScroll}>
-          {#if visibleLogs.length}
-            {#each visibleLogs as entry (`${entry.runId}-${entry.seq}`)}
-              <p class="log-line" data-stream={entry.stream}>
-                <span class="stream-label">{entry.stream === 'stdout' ? 'OUT' : entry.stream === 'stderr' ? 'ERR' : 'SYS'}</span>
-                <span>{entry.text}</span>
-              </p>
-            {/each}
-          {:else}
-            <p class="console-placeholder">A saída da execução aparecerá aqui.</p>
-          {/if}
-        </div>
-        {#if !followLogs}
-          <button
-            class="jump-bottom"
-            type="button"
-            onclick={() => {
-              followLogs = true;
-              if (scrollContainer) scrollContainer.scrollTop = scrollContainer.scrollHeight;
-            }}
-          >Ir para o fim</button>
-        {/if}
-      </div>
+      <ToolLogsPanel
+        {run}
+        {logs}
+        {runError}
+        {runBusy}
+        {hasRunAction}
+        runLabel={tool.actions.run?.label || 'Rodar'}
+        onRun={() => requestRunAction('run')}
+        onStop={stopRun}
+      />
     {/if}
   </section>
 </div>
@@ -1049,14 +1007,15 @@
     onSaved={() => {
       editCardOpen = false;
       onToolUpdated();
+      void loadDoc();
+      void loadActivations();
     }}
   />
 {/if}
 
 {#if confirmModal}
-  <div role="presentation" onkeydown={handleConfirmKeys}>
-    <ModalFrame title={confirmTitle(confirmModal)} onClose={cancelConfirm}>
-      <div bind:this={confirmDialog} class="confirm-content" tabindex="-1">
+  <ModalFrame title={confirmTitle(confirmModal)} closeDisabled={actionBusy} onClose={cancelConfirm}>
+    <div class="confirm-content">
         {#if confirmModal.kind === 'run'}
           <p class="confirm-lead">Confirme o comando e o diretório de trabalho antes de executar:</p>
           <div class="confirm-info"><span>Comando</span><code>{formatArgv(confirmModal.command)}</code></div>
@@ -1102,9 +1061,8 @@
             {#if actionBusy}Aguarde…{:else if confirmModal.kind === 'remove-tool'}Confirmar remoção{:else}Confirmar{/if}
           </button>
         </footer>
-      </div>
-    </ModalFrame>
-  </div>
+    </div>
+  </ModalFrame>
 {/if}
 
 <style>
@@ -1158,9 +1116,8 @@
   .tabs button.active::after { position: absolute; right: 10px; bottom: -1px; left: 10px; height: 2px; border-radius: 2px 2px 0 0; background: var(--color-accent); content: ''; }
   .tab-panel { min-height: 360px; padding-top: 20px; }
   .overview-grid { display: grid; gap: 16px; }
-  .action-card, .run-panel { padding: clamp(16px, 2.5vw, 24px); border: 1px solid var(--color-border); border-radius: 14px; background: var(--color-surface); }
-  .action-head, .run-controls { display: flex; align-items: flex-start; justify-content: space-between; gap: 15px; }
-  .run-controls-right { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .action-card { padding: clamp(16px, 2.5vw, 24px); border: 1px solid var(--color-border); border-radius: 14px; background: var(--color-surface); }
+  .action-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 15px; }
   h3 { font-size: 16px; letter-spacing: -.01em; }
   .muted { margin-top: 3px; color: var(--color-text-muted); font-size: 12px; line-height: 1.55; }
   .action-buttons { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 14px; }
@@ -1218,15 +1175,6 @@
   .secondary:hover:not(:disabled) { border-color: rgba(167,139,250,.45); background: var(--color-surface-3); }
   .danger { border-color: rgba(248,113,113,.4); background: var(--color-danger-soft); color: var(--color-danger); }
   .run-error { margin-top: 11px; color: var(--color-danger); font-size: 12px; }
-  .console-heading { display: flex; justify-content: space-between; margin-top: 20px; margin-bottom: 7px; color: var(--color-text-muted); font-size: 11px; }
-  .console-heading span { color: var(--color-text-muted); }
-  .console { height: min(36vh, 310px); min-height: 190px; overflow: auto; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: 10px; background: #0b0d12; font: 11px/1.55 var(--font-mono); }
-  .log-line { display: flex; gap: 9px; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--color-stdout); }
-  .log-line[data-stream='stderr'] { color: var(--color-stderr); }
-  .log-line[data-stream='system'] { color: var(--color-system); }
-  .stream-label { flex: 0 0 25px; opacity: .75; }
-  .console-placeholder { color: var(--color-text-muted); }
-  .jump-bottom { display: block; margin: 7px 0 0 auto; padding: 5px 9px; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-surface-2); color: var(--color-accent-hover); font-size: 10px; }
   .confirm-content { padding: 20px 24px 24px; }
   .confirm-lead { margin-bottom: 14px; color: var(--color-text-muted); font-size: 13px; line-height: 1.55; }
   .confirm-lead strong { color: var(--color-text); }
@@ -1245,7 +1193,7 @@
     .archived-notice { margin-left: 0; }
     .tabs { margin-right: -14px; }
     .tab-panel { padding-top: 14px; }
-    .run-controls, .action-head { align-items: flex-start; flex-direction: column; }
+    .action-head { align-items: flex-start; flex-direction: column; }
     .confirm-info { grid-template-columns: 1fr; gap: 3px; }
   }
 </style>

@@ -324,13 +324,7 @@ pub fn inspect_folder(path: &Path) -> Result<FolderInspection> {
     };
 
     let suggested_card = if let Some(mut card) = parsed_card {
-        if card.category.as_deref().is_some_and(|c| !c.trim().is_empty()) {
-            let merged = crate::model::merge_legacy_category_into_tags(
-                card.tags.as_deref(),
-                card.category.as_deref(),
-            );
-            card.tags = Some(merged);
-        }
+        card.normalize_legacy_category();
         card
     } else {
         let doc_path = if has_readme {
@@ -426,10 +420,9 @@ pub fn snapshot_fingerprint(snapshot: &ToolSnapshot) -> String {
 }
 
 fn read_doc_limited(path: &Path) -> Result<String> {
-    let mut file = std::fs::File::open(path)?;
-    let mut bytes = vec![0u8; MAX_DOC_BYTES];
-    let read = file.read(&mut bytes)?;
-    bytes.truncate(read);
+    let file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_DOC_BYTES as u64).read_to_end(&mut bytes)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 

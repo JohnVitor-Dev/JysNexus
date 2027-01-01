@@ -1,6 +1,4 @@
 <script lang="ts">
-  import { marked } from 'marked';
-  import DOMPurify from 'dompurify';
   import { Check, LoaderCircle, Plus, Save, Trash2, X } from 'lucide-svelte';
   import type {
     OrganizationView,
@@ -11,6 +9,8 @@
   } from '../lib/api';
   import type { AppBindings } from '../lib/bindings';
   import { errorMessage } from '../lib/api';
+  import { renderSafeMarkdown } from '../lib/markdown';
+  import { toolStatusLabels, toolStatusValues } from '../lib/presentation';
 
   let {
     tool,
@@ -30,17 +30,15 @@
     onOrgChange: (view: OrganizationView) => void;
   } = $props();
 
-  const statusOptions: Array<{ value: ToolStatus; label: string }> = [
-    { value: 'idea', label: 'Ideia' },
-    { value: 'development', label: 'Em desenvolvimento' },
-    { value: 'ready', label: 'Pronta' },
-    { value: 'archived', label: 'Arquivada' },
-  ];
+  const statusOptions = toolStatusValues.map((value) => ({ value, label: toolStatusLabels[value] }));
 
   let status = $state<ToolStatus>('development');
   let selectedCollections = $state<string[]>([]);
   let tagsText = $state('');
+  let metaDirty = $state(false);
+  let lastToolId = $state('');
   let metaSaving = $state(false);
+  let pendingBusy = $state(false);
 
   let editingPage = $state(false);
   let pageSaving = $state(false);
@@ -61,21 +59,28 @@
   let relationSaving = $state(false);
 
   $effect(() => {
-    status = entry.status;
-    selectedCollections = [...entry.collections];
-    tagsText = entry.tags.join(', ');
+    const currentId = tool.id;
+    const nextStatus = entry.status;
+    const nextCollections = entry.collections;
+    const nextTags = entry.tags;
+    if (currentId !== lastToolId || !metaDirty) {
+      lastToolId = currentId;
+      status = nextStatus;
+      selectedCollections = [...nextCollections];
+      tagsText = nextTags.join(', ');
+      metaDirty = false;
+    }
   });
 
   $effect(() => {
     const fields = [entry.purpose, entry.howTo, entry.examples, entry.notes] as const;
     let cancelled = false;
     (async () => {
-      const rendered = await Promise.all(
-        fields.map(async (text) => (text.trim() ? DOMPurify.sanitize(await marked.parse(text)) : '')),
-      );
+      const rendered = await Promise.all(fields.map((text) => renderSafeMarkdown(text)));
       if (cancelled) return;
       [purposeHtml, howToHtml, examplesHtml, notesHtml] = rendered;
-    })().catch(() => {
+    })().catch((error) => {
+      console.error('[jysnexus] falha ao renderizar markdown da página:', error);
       if (!cancelled) {
         purposeHtml = '';
         howToHtml = '';
@@ -111,6 +116,7 @@
         collections: selectedCollections,
         tags,
       });
+      metaDirty = false;
       onOrgChange(view);
       onToast('Organização salva.', 'success');
     } catch (error) {
@@ -121,6 +127,7 @@
   }
 
   function toggleCollection(id: string): void {
+    metaDirty = true;
     selectedCollections = selectedCollections.includes(id)
       ? selectedCollections.filter((item) => item !== id)
       : [...selectedCollections, id];
@@ -168,6 +175,8 @@
   }
 
   async function togglePending(item: PendingItem, done: boolean): Promise<void> {
+    if (pendingBusy) return;
+    pendingBusy = true;
     try {
       const view = await bindings.api.updateToolPage(tool.id, {
         purpose: entry.purpose,
@@ -181,6 +190,8 @@
       onOrgChange(view);
     } catch (error) {
       onToast(`Não foi possível atualizar a pendência: ${errorMessage(error)}`, 'error');
+    } finally {
+      pendingBusy = false;
     }
   }
 
@@ -229,7 +240,7 @@
     <div class="meta-grid">
       <label class="field">
         <span>Status</span>
-        <select bind:value={status} aria-label="Status da ferramenta">
+        <select bind:value={status} onchange={() => (metaDirty = true)} aria-label="Status da ferramenta">
           {#each statusOptions as option (option.value)}
             <option value={option.value}>{option.label}</option>
           {/each}
@@ -237,7 +248,7 @@
       </label>
       <label class="field">
         <span>Tags (separadas por vírgula)</span>
-        <input type="text" bind:value={tagsText} placeholder="python, cli, automacao" aria-label="Tags" />
+        <input type="text" bind:value={tagsText} oninput={() => (metaDirty = true)} placeholder="python, cli, automacao" aria-label="Tags" />
       </label>
     </div>
     {#if entry.tags.length}
@@ -352,6 +363,7 @@
                     <input
                       type="checkbox"
                       checked={item.done}
+                      disabled={pendingBusy}
                       onchange={(event) => void togglePending(item, event.currentTarget.checked)}
                     />
                     <span class={item.done ? 'done' : ''}>{item.text}</span>
@@ -423,88 +435,65 @@
 </div>
 
 <style>
-  .org-panel { display: grid; gap: 15px; }
-  .org-section { padding: 18px; border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); }
-  .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+  .org-panel { display: grid; gap: 18px; }
+  .org-section { padding: clamp(16px, 2.5vw, 24px); border: 1px solid rgba(58,64,84,.84); border-radius: 14px; background: linear-gradient(145deg, rgba(23,26,34,.94), rgba(19,22,32,.92)); }
+  .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
   .head-actions { display: flex; gap: 8px; }
-  h3 { font-size: 15px; }
-  h4 { margin-bottom: 7px; color: var(--color-text-muted); font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
-  .meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 15px; }
-  .field { display: grid; gap: 6px; color: var(--color-text-muted); font-size: 11px; }
+  h3 { font-size: 16px; letter-spacing: -.015em; }
+  h4 { margin-bottom: 9px; color: var(--color-text); font-size: 10px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; }
+  .meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px 18px; }
+  .field { display: grid; gap: 7px; color: var(--color-text-muted); font-size: 12px; }
   .field select, .field input[type='text'], .field textarea, .relation-add select {
-    width: 100%; min-height: 35px; padding: 7px 9px; border: 1px solid var(--color-border); border-radius: 6px;
-    background: var(--color-bg-elevated); color: var(--color-text); font: inherit;
+    width: 100%; min-height: 39px; padding: 8px 10px; border: 1px solid var(--color-border-strong); border-radius: 8px;
+    background: rgba(15,17,23,.72); color: var(--color-text); font: inherit; font-size: 12px;
   }
-  .field textarea { resize: vertical; line-height: 1.5; }
+  .field textarea { min-height: 82px; resize: vertical; line-height: 1.6; }
+  .field select:focus, .field input[type='text']:focus, .field textarea:focus, .relation-add select:focus {
+    border-color: var(--color-accent-hover); box-shadow: 0 0 0 3px rgba(139,92,246,.11); outline: none;
+  }
   .chip-grid { display: flex; flex-wrap: wrap; gap: 7px; }
-  .check-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border: 1px solid var(--color-border); border-radius: var(--radius-full); background: var(--color-bg-elevated); color: var(--color-text-muted); font-size: 11px; }
+  .check-chip { display: inline-flex; align-items: center; min-height: 32px; gap: 6px; padding: 5px 10px; border: 1px solid var(--color-border); border-radius: var(--radius-full); background: rgba(15,17,23,.6); color: var(--color-text-muted); font-size: 12px; }
+  .check-chip:has(input:checked) { border-color: rgba(139,92,246,.42); background: var(--color-accent-soft); color: var(--color-text); }
   .check-chip input { accent-color: var(--color-accent); }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .tag-chip { padding: 2px 8px; border-radius: var(--radius-full); background: var(--color-accent-soft); color: var(--color-accent-hover); font-size: 10px; }
-  .button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 33px; padding: 0 11px; border: 1px solid var(--color-border); border-radius: 7px; font-size: 11px; font-weight: 600; }
+  .button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; padding: 0 11px; border: 1px solid var(--color-border); border-radius: 9px; font-size: 12px; font-weight: 600; }
   .button:disabled { cursor: not-allowed; opacity: .45; }
-  .button.primary { border-color: var(--color-accent); background: var(--color-accent); color: white; }
+  .button.primary { border-color: var(--color-accent); background: var(--color-accent); color: white; box-shadow: 0 3px 12px rgba(139,92,246,.18); }
   .button.secondary { background: var(--color-surface-2); color: var(--color-text); }
   .button.small { min-height: 29px; padding: 0 9px; font-size: 10px; }
   .icon-button { display: grid; place-items: center; width: 28px; height: 28px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--color-text-muted); }
   .icon-button:hover { border-color: var(--color-border); color: var(--color-text); }
-  .page-form { display: grid; gap: 12px; }
-  .page-view { display: grid; gap: 13px; }
-  .page-block { padding: 12px 14px; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-bg-elevated); }
-  .org-markdown { color: var(--color-text-muted); font-size: 12px; line-height: 1.55; }
-  .org-markdown :global(p) { margin: 5px 0; }
-  .org-markdown :global(ul), .org-markdown :global(ol) { padding-left: 20px; margin: 5px 0; }
+  .page-form { display: grid; gap: 15px; }
+  .page-view { display: grid; gap: 11px; }
+  .page-block { padding: 16px 18px; border: 1px solid rgba(58,64,84,.8); border-radius: 10px; background: rgba(15,17,23,.48); }
+  .org-markdown { color: var(--color-text-muted); font-size: 13px; line-height: 1.7; }
+  .org-markdown :global(p), .org-markdown :global(ul), .org-markdown :global(ol) { margin: 8px 0; }
+  .org-markdown :global(ul), .org-markdown :global(ol) { padding-left: 20px; }
   .org-markdown :global(code) { padding: 2px 4px; border-radius: 4px; background: var(--color-surface-2); font: 11px var(--font-mono); }
-  .org-markdown :global(pre) { overflow: auto; padding: 10px; border-radius: 7px; background: #10121a; }
+  .org-markdown :global(pre) { overflow: auto; padding: 10px; border: 1px solid rgba(58,64,84,.6); border-radius: 7px; background: #10121a; }
   .org-markdown :global(pre code) { padding: 0; background: none; }
   .org-markdown :global(a) { color: var(--color-accent-hover); }
   .pending-list { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
-  .pending-check { display: flex; align-items: flex-start; gap: 8px; color: var(--color-text-muted); font-size: 12px; }
-  .pending-check input { margin-top: 2px; accent-color: var(--color-accent); }
+  .pending-check { display: flex; align-items: center; min-height: 30px; gap: 8px; color: var(--color-text-muted); font-size: 12px; }
+  .pending-check input { width: 16px; height: 16px; accent-color: var(--color-accent); }
   .pending-check .done { color: var(--color-text-faint); text-decoration: line-through; }
   .pending-edit { display: grid; gap: 8px; }
   .pending-row { display: flex; align-items: center; gap: 7px; }
   .pending-row input[type='text'] { flex: 1; min-width: 0; min-height: 33px; padding: 6px 8px; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-bg-elevated); color: var(--color-text); }
   .pending-row input[type='checkbox'] { accent-color: var(--color-accent); }
-  .relation-block { padding-top: 10px; margin-top: 10px; border-top: 1px solid var(--color-border); }
+  .relation-block { padding-top: 16px; margin-top: 14px; border-top: 1px solid var(--color-border); }
   .relation-block:first-of-type { padding-top: 0; margin-top: 0; border-top: 0; }
-  .relation-list { display: grid; gap: 6px; margin: 0 0 9px; padding: 0; list-style: none; }
-  .relation-list li { display: flex; align-items: center; justify-content: space-between; gap: 9px; padding: 7px 9px; border: 1px solid var(--color-border); border-radius: 7px; background: var(--color-bg-elevated); font-size: 12px; }
+  .relation-list { display: grid; gap: 8px; margin: 0 0 9px; padding: 0; list-style: none; }
+  .relation-list li { display: flex; align-items: center; justify-content: space-between; min-height: 40px; gap: 9px; padding: 6px 11px; border: 1px solid rgba(58,64,84,.8); border-radius: 9px; background: rgba(15,17,23,.48); font-size: 12px; }
   .relation-list small { color: var(--color-text-faint); font: 10px var(--font-mono); }
-  .relation-add { display: flex; gap: 8px; }
+  .relation-add { display: flex; gap: 9px; }
   .relation-add select { flex: 1; min-width: 0; }
   .orphan-tag { padding: 1px 6px; border-radius: 4px; background: var(--color-warning-soft); color: var(--color-warning); font-size: 9px; }
-  .muted { color: var(--color-text-muted); font-size: 11px; }
+  .muted { color: var(--color-text-muted); font-size: 12px; line-height: 1.55; }
   .inline-error { padding: 11px 13px; border: 1px solid rgba(248,113,113,.25); border-radius: var(--radius-md); background: var(--color-danger-soft); color: var(--color-danger); font-size: 11px; }
-  @media (max-width: 700px) { .meta-grid { grid-template-columns: 1fr; } .section-head { align-items: flex-start; flex-direction: column; } }
-  .org-panel { gap: 18px; }
-  .org-section { padding: clamp(16px, 2.5vw, 24px); border-color: rgba(58,64,84,.84); border-radius: 14px; background: linear-gradient(145deg, rgba(23,26,34,.94), rgba(19,22,32,.92)); }
-  .section-head { margin-bottom: 18px; }
-  h3 { font-size: 16px; letter-spacing: -.015em; }
-  h4 { margin-bottom: 9px; color: var(--color-text); font-size: 10px; letter-spacing: .1em; }
-  .meta-grid { gap: 15px 18px; }
-  .field { gap: 7px; font-size: 12px; }
-  .field select, .field input[type='text'], .field textarea, .relation-add select { min-height: 39px; padding: 8px 10px; border-color: var(--color-border-strong); border-radius: 8px; background: rgba(15,17,23,.72); font-size: 12px; }
-  .field textarea { min-height: 82px; line-height: 1.6; }
-  .field select:focus, .field input[type='text']:focus, .field textarea:focus, .relation-add select:focus { border-color: var(--color-accent-hover); box-shadow: 0 0 0 3px rgba(139,92,246,.11); outline: none; }
-  .check-chip { min-height: 32px; padding: 5px 10px; background: rgba(15,17,23,.6); font-size: 12px; }
-  .check-chip:has(input:checked) { border-color: rgba(139,92,246,.42); background: var(--color-accent-soft); color: var(--color-text); }
-  .button { min-height: 36px; border-radius: 9px; font-size: 12px; }
-  .button.primary { box-shadow: 0 3px 12px rgba(139,92,246,.18); }
-  .page-form { gap: 15px; }
-  .page-view { gap: 11px; }
-  .page-block { padding: 16px 18px; border-color: rgba(58,64,84,.8); border-radius: 10px; background: rgba(15,17,23,.48); }
-  .org-markdown { font-size: 13px; line-height: 1.7; }
-  .org-markdown :global(p), .org-markdown :global(ul), .org-markdown :global(ol) { margin: 8px 0; }
-  .org-markdown :global(pre) { border: 1px solid rgba(58,64,84,.6); }
-  .pending-check { align-items: center; min-height: 30px; font-size: 12px; }
-  .pending-check input { width: 16px; height: 16px; }
-  .relation-block { padding-top: 16px; margin-top: 14px; }
-  .relation-list { gap: 8px; }
-  .relation-list li { min-height: 40px; padding: 6px 11px; border-color: rgba(58,64,84,.8); border-radius: 9px; background: rgba(15,17,23,.48); }
-  .relation-add { gap: 9px; }
-  .muted { font-size: 12px; line-height: 1.55; }
   @media (max-width: 700px) {
+    .meta-grid { grid-template-columns: 1fr; }
     .section-head { align-items: flex-start; flex-direction: column; }
     .head-actions { width: 100%; }
     .head-actions > button { flex: 1; }

@@ -3,6 +3,7 @@
   import type { OrganizationView, Tool } from '../lib/api';
   import type { AppBindings } from '../lib/bindings';
   import { errorMessage } from '../lib/api';
+  import { toolStatusLabels } from '../lib/presentation';
 
   let {
     orphans,
@@ -21,13 +22,6 @@
   let targets = $state<Record<string, string>>({});
   let confirmDelete = $state<string | null>(null);
   let busy = $state('');
-
-  const statusLabels: Record<string, string> = {
-    idea: 'Ideia',
-    development: 'Em desenvolvimento',
-    ready: 'Pronta',
-    archived: 'Arquivada',
-  };
 
   async function relink(oldId: string): Promise<void> {
     const newId = targets[oldId];
@@ -76,7 +70,7 @@
           <header>
             <div>
               <h3>{orphan.toolId}</h3>
-              <span class="status-badge" data-status={orphan.status}>{statusLabels[orphan.status] ?? orphan.status}</span>
+              <span class="status-badge" data-status={orphan.status}>{toolStatusLabels[orphan.status] ?? orphan.status}</span>
             </div>
             {#if orphan.favorite}<span class="favorite-tag">Favorita</span>{/if}
           </header>
@@ -131,64 +125,42 @@
 </section>
 
 <style>
-  .orphans { width: min(100%, 1120px); margin: 0 auto; padding: 32px 36px 48px; }
-  .section-heading { display: flex; align-items: end; justify-content: space-between; gap: 24px; margin-bottom: 24px; }
-  .eyebrow { color: var(--color-accent-hover); font-size: 11px; font-weight: 700; letter-spacing: .11em; text-transform: uppercase; }
-  h2 { margin-top: 5px; font-size: 25px; letter-spacing: -.03em; }
-  .section-description { margin-top: 5px; max-width: 680px; color: var(--color-text-muted); font-size: 12px; }
-  .count { padding: 6px 10px; border: 1px solid var(--color-border); border-radius: var(--radius-full); color: var(--color-text-muted); font-size: 12px; white-space: nowrap; }
-  .orphan-list { display: grid; gap: 12px; }
-  .orphan-card { display: grid; gap: 10px; padding: 16px 18px; border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); }
-  .orphan-card header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  .orphan-card h3 { font: 600 15px var(--font-mono); }
-  .status-badge { display: inline-block; margin-top: 4px; padding: 2px 7px; border-radius: 5px; background: var(--color-surface-2); color: var(--color-text-muted); font-size: 10px; }
+  .orphans { width: min(100%, 1200px); margin: 0 auto; padding: clamp(24px, 4vw, 44px) clamp(18px, 4vw, 48px) 56px; }
+  .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 28px; }
+  .eyebrow { color: var(--color-accent-hover); font-size: 10px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; }
+  h2 { margin-top: 5px; font-size: clamp(24px, 3vw, 29px); letter-spacing: -.03em; }
+  .section-description { margin-top: 5px; max-width: 720px; color: var(--color-text-muted); font-size: 13px; line-height: 1.6; }
+  .count { padding: 7px 11px; border: 1px solid var(--color-border); border-radius: var(--radius-full); background: rgba(23,26,34,.58); color: var(--color-text-muted); font-size: 11px; white-space: nowrap; }
+  .orphan-list { display: grid; gap: 14px; }
+  .orphan-card { display: grid; gap: 12px; padding: 18px 20px; border: 1px solid rgba(58,64,84,.84); border-radius: 14px; background: linear-gradient(145deg, rgba(30,34,48,.58), rgba(23,26,34,.92)); }
+  .orphan-card header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .orphan-card h3 { font: 600 14px var(--font-mono); }
+  .status-badge { display: inline-block; margin-top: 4px; padding: 3px 8px; border-radius: var(--radius-full); background: var(--color-surface-2); color: var(--color-text-muted); font-size: 10px; }
+  .status-badge[data-status='ready'] { background: var(--color-success-soft); color: var(--color-success); }
+  .status-badge[data-status='idea'], .status-badge[data-status='development'] { color: var(--color-info); }
   .status-badge[data-status='archived'] { color: var(--color-warning); }
-  .favorite-tag { padding: 2px 7px; border-radius: var(--radius-full); background: var(--color-accent-soft); color: var(--color-accent-hover); font-size: 10px; }
-  .summary { color: var(--color-text-muted); font-size: 12px; white-space: pre-wrap; }
+  .favorite-tag { padding: 4px 9px; border-radius: var(--radius-full); background: var(--color-accent-soft); color: var(--color-accent-hover); font-size: 10px; }
+  .summary { max-width: 820px; color: var(--color-text-muted); font-size: 13px; line-height: 1.6; white-space: pre-wrap; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-  .chips span { padding: 2px 8px; border-radius: var(--radius-full); background: var(--color-accent-soft); color: var(--color-accent-hover); font-size: 10px; }
-  .meta { color: var(--color-text-faint); font-size: 10px; }
-  .orphan-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 10px; border-top: 1px solid var(--color-border); }
-  .orphan-actions select { min-height: 33px; padding: 5px 8px; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-bg-elevated); color: var(--color-text); font-size: 11px; }
-  .button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 33px; padding: 0 11px; border: 1px solid var(--color-border); border-radius: 7px; font-size: 11px; font-weight: 600; }
+  .chips span { padding: 4px 9px; border-radius: var(--radius-full); background: var(--color-accent-soft); color: var(--color-accent-hover); font-size: 10px; }
+  .meta { color: var(--color-text-faint); font-size: 11px; }
+  .orphan-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; padding-top: 13px; border-top: 1px solid var(--color-border); }
+  .orphan-actions label { min-width: min(100%, 260px); flex: 1; }
+  .orphan-actions select { width: 100%; min-height: 38px; padding: 7px 10px; border: 1px solid var(--color-border-strong); border-radius: 8px; background: var(--color-bg-elevated); color: var(--color-text); font-size: 12px; }
+  .orphan-actions select:focus { border-color: var(--color-accent-hover); box-shadow: 0 0 0 3px rgba(139,92,246,.11); outline: none; }
+  .button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 37px; padding: 0 11px; border: 1px solid var(--color-border); border-radius: 9px; font-size: 12px; font-weight: 600; }
   .button:disabled { opacity: .45; cursor: not-allowed; }
   .button.primary { border-color: var(--color-accent); background: var(--color-accent); color: white; }
   .button.secondary { background: var(--color-surface-2); color: var(--color-text); }
-  .button.danger { border-color: rgba(248,113,113,.4); background: var(--color-danger-soft); color: var(--color-danger); }
+  .button.danger { border-color: rgba(248,113,113,.34); background: var(--color-danger-soft); color: var(--color-danger); }
+  .button.danger:hover { border-color: rgba(248,113,113,.62); background: rgba(248,113,113,.2); }
   .icon-button { display: grid; place-items: center; width: 28px; height: 28px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--color-text-muted); }
-  .empty-state { display: grid; justify-items: center; gap: 8px; padding: 60px 16px; border: 1px dashed var(--color-border-strong); border-radius: var(--radius-lg); color: var(--color-text-muted); text-align: center; }
+  .empty-state { display: grid; justify-items: center; gap: 8px; padding: 68px 20px; border: 1px dashed var(--color-border-strong); border-radius: var(--radius-lg); background: rgba(23,26,34,.32); color: var(--color-text-muted); text-align: center; }
   .empty-state h3 { color: var(--color-text); font-size: 16px; }
   .empty-state p { font-size: 12px; }
-  @media (max-width: 700px) { .orphans { padding: 24px 18px; } .section-heading { align-items: start; flex-direction: column; } }
-  .orphans { width: min(100%, 1200px); padding: clamp(24px, 4vw, 44px) clamp(18px, 4vw, 48px) 56px; }
-  .section-heading { align-items: center; margin-bottom: 28px; }
-  .eyebrow { font-size: 10px; letter-spacing: .14em; }
-  h2 { font-size: clamp(24px, 3vw, 29px); }
-  .section-description { max-width: 720px; font-size: 13px; line-height: 1.6; }
-  .count { padding: 7px 11px; background: rgba(23,26,34,.58); font-size: 11px; }
-  .orphan-list { gap: 14px; }
-  .orphan-card { gap: 12px; padding: 18px 20px; border-color: rgba(58,64,84,.84); border-radius: 14px; background: linear-gradient(145deg, rgba(30,34,48,.58), rgba(23,26,34,.92)); }
-  .orphan-card header { align-items: flex-start; }
-  .orphan-card h3 { font-size: 14px; }
-  .status-badge { padding: 3px 8px; border-radius: var(--radius-full); font-size: 10px; }
-  .status-badge[data-status='ready'] { background: var(--color-success-soft); color: var(--color-success); }
-  .status-badge[data-status='idea'] { color: var(--color-info); }
-  .status-badge[data-status='development'] { color: var(--color-info); }
-  .favorite-tag { padding: 4px 9px; font-size: 10px; }
-  .summary { max-width: 820px; font-size: 13px; line-height: 1.6; }
-  .chips span { padding: 4px 9px; font-size: 10px; }
-  .meta { font-size: 11px; }
-  .orphan-actions { gap: 9px; padding-top: 13px; }
-  .orphan-actions label { min-width: min(100%, 260px); flex: 1; }
-  .orphan-actions select { width: 100%; min-height: 38px; padding: 7px 10px; border-color: var(--color-border-strong); border-radius: 8px; font-size: 12px; }
-  .orphan-actions select:focus { border-color: var(--color-accent-hover); box-shadow: 0 0 0 3px rgba(139,92,246,.11); outline: none; }
-  .button { min-height: 37px; border-radius: 9px; font-size: 12px; }
-  .button.danger { border-color: rgba(248,113,113,.34); }
-  .button.danger:hover { border-color: rgba(248,113,113,.62); background: rgba(248,113,113,.2); }
-  .empty-state { padding: 68px 20px; background: rgba(23,26,34,.32); }
   @media (max-width: 700px) {
     .orphans { padding: 24px 18px 36px; }
-    .section-heading { gap: 12px; }
+    .section-heading { align-items: start; flex-direction: column; gap: 12px; }
     .orphan-card { padding: 16px; }
     .orphan-actions { align-items: stretch; flex-direction: column; }
     .orphan-actions label { width: 100%; }

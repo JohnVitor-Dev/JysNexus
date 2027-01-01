@@ -9,20 +9,20 @@ use crate::model::{
 use crate::paths;
 use crate::state::Store;
 use command_group::{AsyncCommandGroup, AsyncGroupChild};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use uuid::Uuid;
 
 /// Limite de execuções simultâneas (de ferramentas diferentes).
 pub const MAX_ACTIVE_RUNS: usize = 8;
 
-/// Capacidade do ring buffer em memória por execução.
-const RING_BUFFER_LINES: usize = 10_000;
+/// Limite de bytes lidos por linha de stdout/stderr antes de quebrar (proteção contra OOM).
+const MAX_LINE_BYTES: usize = 64 * 1024;
 /// Limite de linhas de saída persistidas por execução (além do aviso de truncamento).
 const MAX_PERSISTED_LINES: usize = 20_000;
 /// Tamanho do lote de escrita de logs.
@@ -443,7 +443,8 @@ async fn read_stream<R: AsyncRead + Unpin>(
     let mut buf = Vec::new();
     loop {
         buf.clear();
-        match reader.read_until(b'\n', &mut buf).await {
+        let mut limited = (&mut reader).take(MAX_LINE_BYTES as u64);
+        match limited.read_until(b'\n', &mut buf).await {
             Ok(0) => break,
             Ok(_) => {
                 let mut end = buf.len();
@@ -476,15 +477,7 @@ fn make_entry(run_id: &str, next_seq: &mut u64, stream: LogStream, text: String)
     }
 }
 
-fn push_ring_and_event(
-    ring: &mut VecDeque<RunLogEntry>,
-    events: &broadcast::Sender<CoreEvent>,
-    entry: &RunLogEntry,
-) {
-    ring.push_back(entry.clone());
-    if ring.len() > RING_BUFFER_LINES {
-        ring.pop_front();
-    }
+fn emit_log_event(events: &broadcast::Sender<CoreEvent>, entry: &RunLogEntry) {
     let _ = events.send(CoreEvent::RunLog {
         entry: entry.clone(),
     });
@@ -496,7 +489,11 @@ async fn flush_logs(store: &Arc<Store>, pending: &mut Vec<RunLogEntry>) {
     }
     let batch = std::mem::take(pending);
     let store = store.clone();
-    let _ = tokio::task::spawn_blocking(move || store.append_run_logs(&batch)).await;
+    match tokio::task::spawn_blocking(move || store.append_run_logs(&batch)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => eprintln!("[jysnexus] falha ao persistir logs de execução: {err}"),
+        Err(err) => eprintln!("[jysnexus] tarefa de persistência de logs falhou: {err}"),
+    }
 }
 
 async fn log_pump(
@@ -505,7 +502,6 @@ async fn log_pump(
     run_id: String,
     mut rx: mpsc::Receiver<LineMsg>,
 ) {
-    let mut ring: VecDeque<RunLogEntry> = VecDeque::new();
     let mut pending: Vec<RunLogEntry> = Vec::new();
     let mut next_seq: u64 = 0;
     let mut persisted_output = 0usize;
@@ -521,7 +517,7 @@ async fn log_pump(
                     Some((stream, text)) => {
                         if !truncated && persisted_output < MAX_PERSISTED_LINES {
                             let entry = make_entry(&run_id, &mut next_seq, stream, text);
-                            push_ring_and_event(&mut ring, &events, &entry);
+                            emit_log_event(&events, &entry);
                             pending.push(entry);
                             persisted_output += 1;
                         } else if !truncated {
@@ -532,11 +528,14 @@ async fn log_pump(
                                 LogStream::System,
                                 TRUNCATION_NOTICE.to_string(),
                             );
-                            push_ring_and_event(&mut ring, &events, &notice);
+                            emit_log_event(&events, &notice);
                             pending.push(notice);
+
+                            let entry = make_entry(&run_id, &mut next_seq, stream, text);
+                            emit_log_event(&events, &entry);
                         } else {
                             let entry = make_entry(&run_id, &mut next_seq, stream, text);
-                            push_ring_and_event(&mut ring, &events, &entry);
+                            emit_log_event(&events, &entry);
                         }
                     }
                     None => break,
@@ -551,7 +550,6 @@ async fn log_pump(
         }
     }
     flush_logs(&store, &mut pending).await;
-    drop(ring);
 }
 
 async fn finalize_run(
@@ -567,7 +565,11 @@ async fn finalize_run(
 
     let store = inner.store.clone();
     let record = run.clone();
-    let _ = tokio::task::spawn_blocking(move || store.update_run(&record)).await;
+    match tokio::task::spawn_blocking(move || store.update_run(&record)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => eprintln!("[jysnexus] falha ao atualizar status final da execução: {err}"),
+        Err(err) => eprintln!("[jysnexus] tarefa de finalização da execução falhou: {err}"),
+    }
     let _ = inner.events.send(CoreEvent::RunStatus { run: run.clone() });
     release_active(inner, &run.id);
     let _ = final_tx.send(Some(run));

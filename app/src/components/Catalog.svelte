@@ -19,6 +19,7 @@
   import type { AppBindings } from '../lib/bindings';
   import { errorMessage } from '../lib/api';
   import {
+    normalizeText,
     searchableToolText,
     toolStatusLabels,
     toolStatusValues,
@@ -103,20 +104,18 @@
 
   function normalizedText(tool: Tool): string {
     const entry = entryFor(tool.id);
-    return [
-      searchableToolText(tool),
-      ...tagsFor(tool),
-      ...(entry?.collections ?? []).map(collectionName),
-      entry?.purpose ?? '',
-      entry?.howTo ?? '',
-      entry?.examples ?? '',
-      entry?.notes ?? '',
-      ...(entry?.pending ?? []).map((item) => item.text),
-    ]
-      .join(' ')
-      .normalize('NFD')
-      .replace(/\p{Diacritic}/gu, '')
-      .toLocaleLowerCase();
+    return normalizeText(
+      [
+        searchableToolText(tool),
+        ...tagsFor(tool),
+        ...(entry?.collections ?? []).map(collectionName),
+        entry?.purpose ?? '',
+        entry?.howTo ?? '',
+        entry?.examples ?? '',
+        entry?.notes ?? '',
+        ...(entry?.pending ?? []).map((item) => item.text),
+      ].join(' '),
+    );
   }
 
   let viewTools = $derived.by(() => {
@@ -139,7 +138,7 @@
   });
 
   let filtered = $derived.by(() => {
-    const needle = query.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase().trim();
+    const needle = normalizeText(query);
     return viewTools.filter((tool) => {
       const status = statusFor(tool);
       if (!showArchived && status === 'archived') return false;

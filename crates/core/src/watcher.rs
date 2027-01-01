@@ -217,12 +217,7 @@ fn event_is_relevant(event: &notify::Event, tools_dir: &Path) -> bool {
         {
             continue;
         }
-        if path == tools_dir
-            || path.starts_with(tools_dir)
-            || tools_dir
-                .parent()
-                .is_some_and(|tools_parent| path.parent() == Some(tools_parent))
-        {
+        if path == tools_dir || path.starts_with(tools_dir) {
             return true;
         }
     }

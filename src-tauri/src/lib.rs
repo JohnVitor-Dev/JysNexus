@@ -54,20 +54,34 @@ pub fn run() {
             let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .parent()
                 .map(|path| path.to_path_buf());
-            let resolved =
-                paths::resolve_app_paths(&data_dir, cfg!(debug_assertions), repo_root.as_deref());
-            let _ = std::fs::create_dir_all(&resolved.data_dir);
-
-            let state = AppState::new(resolved);
+            let state = AppState::new();
             app.manage(state.clone());
             let handle = app.handle().clone();
 
-            // A janela não espera a abertura do core nem a varredura.
+            // A janela não espera resolução de paths (SQLite), abertura do core nem varredura.
             tauri::async_runtime::spawn(async move {
+                let resolved = match tokio::task::spawn_blocking(move || {
+                    let resolved = paths::resolve_app_paths(
+                        &data_dir,
+                        cfg!(debug_assertions),
+                        repo_root.as_deref(),
+                    );
+                    let _ = std::fs::create_dir_all(&resolved.data_dir);
+                    resolved
+                })
+                .await
+                {
+                    Ok(resolved) => resolved,
+                    Err(err) => {
+                        eprintln!("[jysnexus] falha ao resolver caminhos do app: {err}");
+                        state.set_error(err.to_string());
+                        return;
+                    }
+                };
                 let config = CoreConfig {
-                    workspace_dir: state.paths().workspace_dir.clone(),
-                    tools_dir: state.paths().tools_dir.clone(),
-                    data_dir: state.paths().data_dir.clone(),
+                    workspace_dir: resolved.workspace_dir,
+                    tools_dir: resolved.tools_dir,
+                    data_dir: resolved.data_dir,
                 };
                 match Core::open(config).await {
                     Ok(core) => {

@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { ArrowUpRight, RotateCw, Search, Wrench } from 'lucide-svelte';
   import type { OrganizationView, SearchHit, Tool } from '../lib/api';
-  import { searchableToolText, toolTypeLabels, trapFocus } from '../lib/presentation';
+  import { normalizeText, searchableToolText, toolTypeLabels, trapFocus } from '../lib/presentation';
 
   type Action = { id: string; title: string; detail: string; run: () => void; icon: 'rescan' | 'new' | 'problems' };
   let {
@@ -25,10 +25,10 @@
   let activeIndex = $state(0);
   let includeArchived = $state(false);
   let hits = $state<SearchHit[]>([]);
+  let searchFailed = $state(false);
   let searching = $state(false);
   let requestSeq = 0;
   let input: HTMLInputElement;
-  const normalized = (value: string) => value.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase().trim();
   const archived = (tool: Tool) => (organization?.tools[tool.id]?.status ?? tool.status) === 'archived';
 
   let localTools = $derived(
@@ -36,21 +36,23 @@
       .filter((tool) => includeArchived || !archived(tool))
       .map((tool) => {
         const text = searchableToolText(tool);
-        const needle = normalized(query);
+        const needle = normalizeText(query);
         const index = needle ? text.indexOf(needle) : 0;
         return {
           tool,
           score: index < 0 ? 0 : tool.name.toLocaleLowerCase().includes(needle) || tool.id.includes(needle) ? 3 : 1,
         };
       })
-      .filter(({ tool }) => !query || searchableToolText(tool).includes(normalized(query)))
+      .filter(({ tool }) => !query || searchableToolText(tool).includes(normalizeText(query)))
       .sort((a, b) => b.score - a.score || a.tool.name.localeCompare(b.tool.name))
       .map(({ tool }) => tool),
   );
 
   type ToolResult = { tool: Tool; hit?: SearchHit };
   let toolResults = $derived.by<ToolResult[]>(() => {
-    if (!query.trim()) return localTools.map((tool) => ({ tool }));
+    if (!query.trim() || !searchCatalog || searchFailed) {
+      return localTools.map((tool) => ({ tool }));
+    }
     const byId = new Map(tools.map((tool) => [tool.id, tool]));
     return hits
       .map((hit) => ({ hit, tool: byId.get(hit.toolId) }))
@@ -59,7 +61,7 @@
   });
 
   let matchingActions = $derived(
-    actions.filter((action) => !query || normalized(`${action.title} ${action.detail}`).includes(normalized(query))),
+    actions.filter((action) => !query || normalizeText(`${action.title} ${action.detail}`).includes(normalizeText(query))),
   );
   let resultCount = $derived(toolResults.length + matchingActions.length);
 
@@ -69,17 +71,22 @@
     const seq = ++requestSeq;
     if (!currentQuery) {
       hits = [];
+      searchFailed = false;
       searching = false;
       return;
     }
     if (!searchCatalog) return;
     searching = true;
+    searchFailed = false;
     const timer = setTimeout(async () => {
       try {
         const found = await searchCatalog(currentQuery, includeArchived);
         if (seq === requestSeq) hits = found;
       } catch {
-        if (seq === requestSeq) hits = [];
+        if (seq === requestSeq) {
+          hits = [];
+          searchFailed = true;
+        }
       } finally {
         if (seq === requestSeq) searching = false;
       }
@@ -121,13 +128,13 @@
       choose(activeIndex);
     } else if (event.key === 'Escape') {
       event.preventDefault();
+      event.stopPropagation();
       onClose();
     }
   }
 
   function chooseAndClose(index: number): void {
     choose(index);
-    onClose();
   }
 </script>
 
@@ -188,41 +195,27 @@
 </div>
 
 <style>
-  .palette-backdrop { position: fixed; z-index: 40; inset: 0; display: flex; justify-content: center; align-items: flex-start; padding: min(16vh, 120px) 18px 20px; background: rgba(5,7,12,.78); backdrop-filter: blur(5px); }
-  .palette { position: relative; width: min(100%, 680px); max-height: min(70vh, 620px); margin: 0; padding: 0; overflow: hidden; border: 1px solid var(--color-border-strong); border-radius: var(--radius-lg); background: var(--color-bg-elevated); color: var(--color-text); box-shadow: var(--shadow-lg); }
-  .palette-search { display: flex; align-items: center; gap: 12px; height: 62px; padding: 0 20px; color: var(--color-accent-hover); border-bottom: 1px solid var(--color-border); }
-  input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--color-text); font-size: 16px; }
+  .palette-backdrop { position: fixed; z-index: 40; inset: 0; display: flex; justify-content: center; align-items: flex-start; padding: clamp(48px, 12vh, 120px) 18px 20px; background: rgba(5,7,12,.78); backdrop-filter: blur(5px); }
+  .palette { position: relative; width: min(100%, 680px); max-height: min(70vh, 620px); margin: 0; padding: 0; overflow: hidden; border: 1px solid rgba(87,95,120,.75); border-radius: 16px; background: rgba(19,22,32,.98); color: var(--color-text); box-shadow: 0 28px 80px rgba(0,0,0,.6), 0 0 0 1px rgba(139,92,246,.06); }
+  .palette-search { display: flex; align-items: center; gap: 12px; height: 68px; padding: 0 21px; color: var(--color-accent-hover); border-bottom: 1px solid var(--color-border); }
+  input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--color-text); font-size: 17px; }
   input::placeholder { color: var(--color-text-faint); }
   kbd { padding: 3px 6px; border: 1px solid var(--color-border); border-radius: 5px; color: var(--color-text-faint); font-size: 10px; }
-  .palette-options { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 16px; border-bottom: 1px solid var(--color-border); color: var(--color-text-faint); font-size: 10px; }
+  .palette-options { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 38px; padding: 7px 19px; border-bottom: 1px solid var(--color-border); color: var(--color-text-faint); font-size: 11px; }
   .include-archived { display: inline-flex; align-items: center; gap: 6px; }
   .include-archived input { flex: 0 0 auto; accent-color: var(--color-accent); }
-  .results { max-height: calc(min(70vh, 620px) - 142px); overflow: auto; padding: 8px; }
-  .result { display: flex; align-items: center; width: 100%; gap: 10px; padding: 10px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--color-text-muted); text-align: left; }
-  .result:hover, .result.active { border-color: var(--color-border); background: var(--color-surface); color: var(--color-text); }
-  .result-mark { display: grid; place-items: center; width: 32px; height: 32px; flex: 0 0 auto; border-radius: 8px; background: var(--color-accent-soft); color: var(--color-accent-hover); }
+  .results { max-height: calc(min(70vh, 620px) - 148px); overflow: auto; padding: 10px; }
+  .result { display: flex; align-items: center; width: 100%; min-height: 58px; gap: 12px; padding: 9px 11px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--color-text-muted); text-align: left; }
+  .result:hover, .result.active { border-color: rgba(167,139,250,.2); background: linear-gradient(90deg, rgba(139,92,246,.12), rgba(30,34,48,.78)); color: var(--color-text); }
+  .result-mark { display: grid; place-items: center; width: 36px; height: 36px; flex: 0 0 auto; border: 1px solid rgba(139,92,246,.1); border-radius: 10px; background: var(--color-accent-soft); color: var(--color-accent-hover); }
   .result-copy { display: grid; min-width: 0; flex: 1; gap: 2px; }
   .result-copy strong { font-size: 13px; font-weight: 600; }
   .result-copy small { overflow: hidden; color: var(--color-text-faint); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-  .result-kind { color: var(--color-text-faint); font-size: 11px; white-space: nowrap; }
+  .result-kind { max-width: 130px; overflow: hidden; text-overflow: ellipsis; color: var(--color-text-faint); font-size: 10px; white-space: nowrap; }
   .result-kind[data-origin='tag'], .result-kind[data-origin='page'], .result-kind[data-origin='docs'] { color: var(--color-accent-hover); }
-  .no-results { padding: 24px 14px; color: var(--color-text-muted); text-align: center; }
-  .palette-footer { display: flex; justify-content: flex-end; gap: 17px; padding: 11px 16px; border-top: 1px solid var(--color-border); color: var(--color-text-faint); font-size: 10px; }
+  .no-results { padding: 36px 14px; color: var(--color-text-muted); text-align: center; }
+  .palette-footer { display: flex; justify-content: flex-end; min-height: 39px; gap: 15px; padding: 9px 17px; border-top: 1px solid var(--color-border); background: rgba(15,17,23,.38); color: var(--color-text-faint); font-size: 10px; }
   .palette-footer span { display: inline-flex; align-items: center; gap: 5px; }
-  .palette-backdrop { align-items: flex-start; padding: clamp(48px, 12vh, 120px) 18px 20px; }
-  .palette { border-color: rgba(87,95,120,.75); border-radius: 16px; background: rgba(19,22,32,.98); box-shadow: 0 28px 80px rgba(0,0,0,.6), 0 0 0 1px rgba(139,92,246,.06); }
-  .palette-search { height: 68px; padding: 0 21px; }
-  input { font-size: 17px; }
-  .palette-options { min-height: 38px; padding: 7px 19px; font-size: 11px; }
-  .results { max-height: calc(min(70vh, 620px) - 148px); padding: 10px; }
-  .result { min-height: 58px; gap: 12px; padding: 9px 11px; border-radius: 10px; }
-  .result:hover, .result.active { border-color: rgba(167,139,250,.2); background: linear-gradient(90deg, rgba(139,92,246,.12), rgba(30,34,48,.78)); }
-  .result-mark { width: 36px; height: 36px; border: 1px solid rgba(139,92,246,.1); border-radius: 10px; }
-  .result-copy strong { font-size: 13px; }
-  .result-copy small { font-size: 11px; }
-  .result-kind { max-width: 130px; overflow: hidden; text-overflow: ellipsis; font-size: 10px; }
-  .no-results { padding: 36px 14px; }
-  .palette-footer { min-height: 39px; gap: 15px; padding: 9px 17px; background: rgba(15,17,23,.38); }
   @media (max-width: 560px) {
     .palette-backdrop { align-items: flex-start; padding: 32px 10px 10px; }
     .palette { max-height: calc(100vh - 44px); border-radius: 13px; }

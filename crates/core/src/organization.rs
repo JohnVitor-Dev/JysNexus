@@ -203,10 +203,6 @@ pub fn organization_file(workspace_dir: &Path) -> PathBuf {
     workspace_dir.join(ORGANIZATION_DIR).join(ORGANIZATION_FILE)
 }
 
-fn organization_dir(workspace_dir: &Path) -> PathBuf {
-    workspace_dir.join(ORGANIZATION_DIR)
-}
-
 fn invalid(message: impl Into<String>) -> CoreError {
     CoreError::InvalidConfig(message.into())
 }
@@ -470,7 +466,10 @@ pub fn load_organization(workspace_dir: &Path) -> Result<OrganizationFile> {
         )));
     }
     let bytes = std::fs::read(&path)?;
-    let file: OrganizationFile = serde_json::from_slice(&bytes).map_err(|err| {
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| invalid("organization.json não está em UTF-8 válido"))?;
+    let text = crate::paths::strip_utf8_bom(text);
+    let file: OrganizationFile = serde_json::from_str(text).map_err(|err| {
         invalid(format!(
             "organization.json inválido: {err} (o arquivo não foi alterado)"
         ))
@@ -485,18 +484,10 @@ pub fn load_organization(workspace_dir: &Path) -> Result<OrganizationFile> {
 /// Grava `organization.json` de forma atômica e estável.
 pub fn save_organization(workspace_dir: &Path, file: &OrganizationFile) -> Result<()> {
     file.validate()?;
-    let dir = organization_dir(workspace_dir);
-    std::fs::create_dir_all(&dir)?;
     let mut json = serde_json::to_string_pretty(file)?;
     json.push('\n');
-    let target = dir.join(ORGANIZATION_FILE);
-    let temp = dir.join(format!(".{ORGANIZATION_FILE}.{}.tmp", Uuid::new_v4()));
-    std::fs::write(&temp, json.as_bytes())?;
-    if let Err(err) = std::fs::rename(&temp, &target) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(err.into());
-    }
-    Ok(())
+    let target = organization_file(workspace_dir);
+    crate::paths::atomic_write_file(&target, json.as_bytes(), None)
 }
 
 fn mutate<F>(workspace_dir: &Path, f: F) -> Result<OrganizationFile>
@@ -972,14 +963,17 @@ pub fn search_catalog(
             if value.is_empty() {
                 continue;
             }
-            if value == needle {
-                meta_score = meta_score.max(100 * weight / 40 + 50);
-                meta_field = field;
+            let candidate = if value == needle {
+                100 * weight / 40 + 50
             } else if value.starts_with(&needle) {
-                meta_score = meta_score.max(60 * weight / 40 + 20);
-                meta_field = field;
+                60 * weight / 40 + 20
             } else if value.contains(&needle) {
-                meta_score = meta_score.max(weight);
+                weight
+            } else {
+                0
+            };
+            if candidate > meta_score {
+                meta_score = candidate;
                 meta_field = field;
             }
         }

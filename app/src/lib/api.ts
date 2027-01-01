@@ -475,17 +475,22 @@ export const events = {
   /** Registra os listeners de uma vez e devolve uma função para removê-los. */
   async subscribe(handlers: CoreEventHandlers): Promise<() => void> {
     const unlisteners: UnlistenFn[] = [];
-    if (handlers.onWorkspaceChanged) {
-      unlisteners.push(await events.onWorkspaceChanged(handlers.onWorkspaceChanged));
-    }
-    if (handlers.onRunLog) {
-      unlisteners.push(await events.onRunLog(handlers.onRunLog));
-    }
-    if (handlers.onRunStatus) {
-      unlisteners.push(await events.onRunStatus(handlers.onRunStatus));
-    }
-    if (handlers.onOrganizationChanged) {
-      unlisteners.push(await events.onOrganizationChanged(handlers.onOrganizationChanged));
+    try {
+      if (handlers.onWorkspaceChanged) {
+        unlisteners.push(await events.onWorkspaceChanged(handlers.onWorkspaceChanged));
+      }
+      if (handlers.onRunLog) {
+        unlisteners.push(await events.onRunLog(handlers.onRunLog));
+      }
+      if (handlers.onRunStatus) {
+        unlisteners.push(await events.onRunStatus(handlers.onRunStatus));
+      }
+      if (handlers.onOrganizationChanged) {
+        unlisteners.push(await events.onOrganizationChanged(handlers.onOrganizationChanged));
+      }
+    } catch (error) {
+      for (const unlisten of unlisteners) unlisten();
+      throw error;
     }
     return () => {
       for (const unlisten of unlisteners) unlisten();

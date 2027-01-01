@@ -32,7 +32,7 @@
   } from './lib/api';
   import { errorMessage } from './lib/api';
   import { defaultBindings, type AppBindings } from './lib/bindings';
-  import { toolTypeLabels, toolTypeValues, type CatalogView } from './lib/presentation';
+  import { safeHexColor, toolTypeLabels, toolTypeValues, type CatalogView } from './lib/presentation';
   import AddToolDialog from './components/AddToolDialog.svelte';
   import Catalog from './components/Catalog.svelte';
   import CollectionsDialog from './components/CollectionsDialog.svelte';
@@ -45,6 +45,7 @@
 
   let { bindings = defaultBindings }: { bindings?: AppBindings } = $props();
   type Page = 'catalog' | 'problems' | 'orphans';
+  type ModalKind = 'palette' | 'help' | 'add-tool' | 'preferences' | 'collections';
   type Toast = { id: number; message: string; kind: 'success' | 'error' | 'info' };
 
   let snapshot = $state<ToolSnapshot | null>(null);
@@ -57,11 +58,7 @@
   let catalogView = $state<CatalogView>({ kind: 'all' });
   let selectedId = $state<string | null>(null);
   let sidebarCollapsed = $state(false);
-  let paletteOpen = $state(false);
-  let helpOpen = $state(false);
-  let addToolOpen = $state(false);
-  let preferencesOpen = $state(false);
-  let collectionsOpen = $state(false);
+  let activeModal = $state<ModalKind | null>(null);
   let toasts = $state<Toast[]>([]);
   let nextToastId = 0;
   let pendingG = false;
@@ -125,6 +122,7 @@
 
   onMount(() => {
     void initialize();
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     bindings.events.subscribe({
       onWorkspaceChanged: (nextSnapshot) => {
@@ -137,10 +135,16 @@
         organization = nextOrganization;
         void refreshRecents();
       },
-    }).then((stop) => (unlisten = stop)).catch((error) => {
-      addToast(`Atualização automática indisponível: ${errorMessage(error)}`, 'info');
+    }).then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
+    }).catch((error) => {
+      if (!disposed) {
+        addToast(`Atualização automática indisponível: ${errorMessage(error)}`, 'info');
+      }
     });
     return () => {
+      disposed = true;
       unlisten?.();
       if (pendingGTimer) clearTimeout(pendingGTimer);
     };
@@ -227,58 +231,18 @@
     queueMicrotask(() => restoreFocus?.focus());
   }
 
-  function openPalette(): void {
-    rememberFocus();
-    paletteOpen = true;
+  function openModal(kind: ModalKind): void {
+    if (!activeModal) rememberFocus();
+    activeModal = kind;
   }
 
-  function closePalette(): void {
-    paletteOpen = false;
-    restoreLastFocus();
-  }
-
-  function openHelp(): void {
-    rememberFocus();
-    helpOpen = true;
-  }
-
-  function closeHelp(): void {
-    helpOpen = false;
-    restoreLastFocus();
-  }
-
-  function openAddTool(): void {
-    rememberFocus();
-    addToolOpen = true;
-  }
-
-  function closeAddTool(): void {
-    addToolOpen = false;
-    restoreLastFocus();
-  }
-
-  function openPreferences(): void {
-    rememberFocus();
-    preferencesOpen = true;
-  }
-
-  function closePreferences(): void {
-    preferencesOpen = false;
-    restoreLastFocus();
-  }
-
-  function openCollections(): void {
-    rememberFocus();
-    collectionsOpen = true;
-  }
-
-  function closeCollections(): void {
-    collectionsOpen = false;
+  function closeModal(): void {
+    activeModal = null;
     restoreLastFocus();
   }
 
   async function handleToolAdded(added: Tool): Promise<void> {
-    addToolOpen = false;
+    activeModal = null;
     try {
       snapshot = await bindings.api.listTools();
       await refreshOrganization();
@@ -338,25 +302,18 @@
     const isTyping =
       target instanceof HTMLElement &&
       (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
+    const hasOpenDialog = activeModal !== null || Boolean(document.querySelector('dialog[open]'));
     if ((event.ctrlKey || event.metaKey) && event.key.toLocaleLowerCase() === 'k') {
+      if (hasOpenDialog && activeModal !== 'palette') return;
       event.preventDefault();
-      if (paletteOpen) closePalette();
-      else openPalette();
+      if (activeModal === 'palette') closeModal();
+      else openModal('palette');
       return;
     }
-    if (paletteOpen || helpOpen || addToolOpen || preferencesOpen || collectionsOpen) {
-      if (event.key === 'Escape') {
-        if (paletteOpen) closePalette();
-        else if (helpOpen) closeHelp();
-        else if (addToolOpen) closeAddTool();
-        else if (preferencesOpen) closePreferences();
-        else closeCollections();
-      }
-      return;
-    }
+    if (hasOpenDialog) return;
     if (!isTyping && event.key === '?') {
       event.preventDefault();
-      openHelp();
+      openModal('help');
       return;
     }
     if (isTyping) return;
@@ -467,7 +424,7 @@
               type="button"
               aria-label="Gerenciar coleções"
               title="Gerenciar coleções"
-              onclick={openCollections}
+              onclick={() => openModal('collections')}
               disabled={!organization}
             >
               <Plus size={14} aria-hidden="true" />
@@ -484,7 +441,7 @@
           >
             <span
               class="collection-dot"
-              style={`background:${collection.color || 'var(--color-accent)'}`}
+              style:background={safeHexColor(collection.color) ?? 'var(--color-accent)'}
               aria-hidden="true"
             ></span>
             {#if !sidebarCollapsed}
@@ -499,7 +456,7 @@
             type="button"
             aria-label="Gerenciar coleções"
             title="Gerenciar coleções"
-            onclick={openCollections}
+            onclick={() => openModal('collections')}
             disabled={!organization}
           >
             <Folder size={16} aria-hidden="true" />
@@ -508,7 +465,7 @@
           <button
             class="nav-empty-action"
             type="button"
-            onclick={openCollections}
+            onclick={() => openModal('collections')}
             disabled={!organization}
           >
             Criar coleção…
@@ -547,7 +504,7 @@
       <button
         class="nav-item"
         type="button"
-        onclick={openPreferences}
+        onclick={() => openModal('preferences')}
         title={sidebarCollapsed ? 'Preferências' : undefined}
       >
         <Settings size={16} aria-hidden="true" />
@@ -556,7 +513,7 @@
       <button
         class="nav-item"
         type="button"
-        onclick={openHelp}
+        onclick={() => openModal('help')}
         title={sidebarCollapsed ? 'Atalhos de teclado' : undefined}
       >
         <CircleHelp size={16} aria-hidden="true" />
@@ -596,10 +553,10 @@
         {/if}
       </div>
       <div class="topbar-actions">
-        <button class="search-trigger" type="button" onclick={openPalette} aria-label="Buscar ferramentas e ações (Ctrl K)">
+        <button class="search-trigger" type="button" onclick={() => openModal('palette')} aria-label="Buscar ferramentas e ações (Ctrl K)">
           <Search size={15} aria-hidden="true" /><span>Buscar ferramentas…</span><kbd><Command size={10} /> K</kbd>
         </button>
-        <button class="button primary" type="button" onclick={openAddTool}>
+        <button class="button primary" type="button" onclick={() => openModal('add-tool')}>
           <Plus size={15} aria-hidden="true" /> Adicionar ferramenta
         </button>
       </div>
@@ -612,17 +569,19 @@
         <div class="error-state" role="alert"><CircleHelp size={28} /><h2>Não foi possível carregar o catálogo</h2><p>{loadError}</p><button class="button primary" type="button" onclick={initialize}>Tentar novamente</button></div>
       {:else if selectedId}
         {#if activeTool}
-          <ToolDetail
-            tool={activeTool}
-            {organization}
-            {tools}
-            {bindings}
-            onBack={goCatalog}
-            onToast={addToast}
-            onOrgChange={applyOrganization}
-            onToolUpdated={handleToolUpdated}
-            onToolRemoved={handleToolRemoved}
-          />
+          {#key activeTool.id}
+            <ToolDetail
+              tool={activeTool}
+              {organization}
+              {tools}
+              {bindings}
+              onBack={goCatalog}
+              onToast={addToast}
+              onOrgChange={applyOrganization}
+              onToolUpdated={handleToolUpdated}
+              onToolRemoved={handleToolRemoved}
+            />
+          {/key}
         {:else}
           <div class="error-state"><h2>Ferramenta não encontrada</h2><p>Ela pode ter sido removida do catálogo.</p><button type="button" class="button secondary" onclick={goCatalog}>Voltar ao catálogo</button></div>
         {/if}
@@ -645,8 +604,8 @@
           {bindings}
           view={catalogView}
           onOpen={openTool}
-          onAddTool={openAddTool}
-          onManageCollections={openCollections}
+          onAddTool={() => openModal('add-tool')}
+          onManageCollections={() => openModal('collections')}
           onOrgChange={applyOrganization}
           onToast={addToast}
         />
@@ -661,35 +620,35 @@
   {/each}
 </div>
 
-{#if paletteOpen && snapshot}
+{#if activeModal === 'palette' && snapshot}
   <CommandPalette
     tools={snapshot.tools}
     {organization}
     searchCatalog={(query, includeArchived) => bindings.api.searchCatalog(query, includeArchived)}
-    onClose={closePalette}
-    onOpenTool={(id) => { openTool(id); closePalette(); }}
+    onClose={closeModal}
+    onOpenTool={(id) => { openTool(id); closeModal(); }}
     actions={[
-      { id: 'rescan', title: 'Reescanear ferramentas', detail: 'Atualizar o catálogo local', icon: 'rescan', run: () => { closePalette(); void rescan(); } },
-      { id: 'add-tool', title: 'Adicionar ferramenta', detail: 'Catalogar uma pasta existente no computador', icon: 'new', run: () => { closePalette(); openAddTool(); } },
-      { id: 'problems', title: 'Ir para Problemas', detail: 'Ver erros e avisos do catálogo', icon: 'problems', run: () => { closePalette(); selectedId = null; page = 'problems'; } },
+      { id: 'rescan', title: 'Reescanear ferramentas', detail: 'Atualizar o catálogo local', icon: 'rescan', run: () => { closeModal(); void rescan(); } },
+      { id: 'add-tool', title: 'Adicionar ferramenta', detail: 'Catalogar uma pasta existente no computador', icon: 'new', run: () => openModal('add-tool') },
+      { id: 'problems', title: 'Ir para Problemas', detail: 'Ver erros e avisos do catálogo', icon: 'problems', run: () => { closeModal(); selectedId = null; page = 'problems'; } },
     ]}
   />
 {/if}
-{#if collectionsOpen && organization}
+{#if activeModal === 'collections' && organization}
   <CollectionsDialog
     {organization}
     {bindings}
-    onClose={closeCollections}
+    onClose={closeModal}
     onOrgChange={applyOrganization}
     onToast={addToast}
   />
 {/if}
-{#if preferencesOpen}
-  <PreferencesDialog {bindings} onClose={closePreferences} onToast={addToast} />
+{#if activeModal === 'preferences'}
+  <PreferencesDialog {bindings} onClose={closeModal} onToast={addToast} />
 {/if}
-{#if helpOpen}<KeyboardHelp onClose={closeHelp} />{/if}
-{#if addToolOpen}
-  <AddToolDialog {bindings} onClose={closeAddTool} onSaved={handleToolAdded} />
+{#if activeModal === 'help'}<KeyboardHelp onClose={closeModal} />{/if}
+{#if activeModal === 'add-tool'}
+  <AddToolDialog {bindings} onClose={closeModal} onSaved={handleToolAdded} />
 {/if}
 
 <style>

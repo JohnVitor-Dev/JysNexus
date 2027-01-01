@@ -1,4 +1,4 @@
-import type { Tool, ToolIssue, ToolStatus, ToolType } from './api';
+import type { RunRecord, Tool, ToolIssue, ToolStatus, ToolType } from './api';
 
 export const toolTypeLabels: Record<ToolType, string> = {
   app: 'App',
@@ -29,22 +29,45 @@ export function issueLocation(issue: ToolIssue): string {
   return [issue.path, issue.jsonPath].filter(Boolean).join(' · ') || 'Localização não informada';
 }
 
-export function searchableToolText(tool: Tool): string {
-  return [
-    tool.id,
-    tool.name,
-    tool.type,
-    toolTypeLabels[tool.type],
-    tool.description,
-    tool.category,
-    tool.link ?? '',
-    tool.notes,
-    ...tool.tags,
-  ]
-    .join(' ')
+export function normalizeText(value: string): string {
+  return value
     .normalize('NFD')
     .replace(/\p{Diacritic}/gu, '')
-    .toLocaleLowerCase();
+    .toLocaleLowerCase()
+    .trim();
+}
+
+export function safeHexColor(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(trimmed) ? trimmed : null;
+}
+
+export function runStatusLabel(status: RunRecord['status'] | undefined): string {
+  const labels: Record<RunRecord['status'], string> = {
+    running: 'Em execução',
+    exited: 'Concluída',
+    failed: 'Falhou',
+    stopped: 'Parada',
+    interrupted: 'Interrompida',
+  };
+  return status ? labels[status] : 'Nenhuma execução ainda';
+}
+
+export function searchableToolText(tool: Tool): string {
+  return normalizeText(
+    [
+      tool.id,
+      tool.name,
+      tool.type,
+      toolTypeLabels[tool.type],
+      tool.description,
+      tool.category,
+      tool.link ?? '',
+      tool.notes,
+      ...tool.tags,
+    ].join(' '),
+  );
 }
 
 export function formatArgv(command: string[]): string {

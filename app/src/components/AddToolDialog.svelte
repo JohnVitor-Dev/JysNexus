@@ -15,12 +15,12 @@
   import type { AppBindings } from '../lib/bindings';
   import {
     formatArgv,
+    normalizeText,
     parseCommandInput,
     toolStatusLabels,
     toolStatusValues,
     toolTypeLabels,
     toolTypeValues,
-    trapFocus,
   } from '../lib/presentation';
   import ModalFrame from './ModalFrame.svelte';
 
@@ -80,13 +80,10 @@
   let busy = $state(false);
   let error = $state('');
   let mcpConfigError = $state('');
-  let dialog = $state<HTMLElement | null>(null);
+  let inspectSeq = 0;
 
   function slugify(value: string): string {
-    return value
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
+    return normalizeText(value)
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 64)
@@ -112,7 +109,6 @@
       idTouched = true;
       applyCardToForm(editingTool.card);
     }
-    dialog?.focus();
   });
 
   function applyCardToForm(card: ToolCard): void {
@@ -232,20 +228,23 @@
       inspectError = 'Informe ou escolha o caminho de uma pasta.';
       return;
     }
+    const seq = ++inspectSeq;
     inspecting = true;
     inspectError = '';
     error = '';
     try {
       const result = await bindings.api.inspectFolder(clean);
+      if (seq !== inspectSeq) return;
       inspection = result;
       useInternalManifest = Boolean(result.hasManifest && !result.manifestError);
       idTouched = Boolean(result.suggestedCard.id);
       applyCardToForm(result.suggestedCard);
     } catch (cause) {
+      if (seq !== inspectSeq) return;
       inspection = null;
       inspectError = errorMessage(cause);
     } finally {
-      inspecting = false;
+      if (seq === inspectSeq) inspecting = false;
     }
   }
 
@@ -368,16 +367,14 @@
       busy = false;
     }
   }
-
-  function handleKeydown(event: KeyboardEvent): void {
-    trapFocus(event, dialog);
-    if (event.key === 'Escape' && !busy) onClose();
-  }
 </script>
 
-<div role="presentation" onkeydown={handleKeydown}>
-  <ModalFrame title={isEditing ? `Editar ficha · ${editingTool?.name}` : 'Adicionar ferramenta'} onClose={onClose}>
-    <form bind:this={dialog} class="form" onsubmit={submit} tabindex="-1">
+<ModalFrame
+  title={isEditing ? `Editar ficha · ${editingTool?.name}` : 'Adicionar ferramenta'}
+  closeDisabled={busy}
+  {onClose}
+>
+  <form class="form" onsubmit={submit}>
       {#if !isEditing}
         <p class="form-intro">
           Aponte qualquer pasta do computador para catalogar no JysNexus. O Nexus nunca exige nem cria arquivos dentro da pasta da ferramenta.
@@ -483,7 +480,7 @@
         </label>
       </section>
 
-      <details class="section-details" open={detailsOpen}>
+      <details class="section-details" bind:open={detailsOpen}>
         <summary>Detalhes opcionais (status, versão, tags, link, notas)</summary>
         <div class="section-body">
           <div class="form-row">
@@ -525,7 +522,7 @@
         </div>
       </details>
 
-      <details class="section-details actions-details" open={actionsOpen}>
+      <details class="section-details actions-details" bind:open={actionsOpen}>
         <summary>Ações opcionais (abrir, rodar, instalar, servidor MCP, skill)</summary>
         <div class="section-body actions-body">
           <p class="muted">Preencha apenas o que fizer sentido. Ações vazias não exibem botão na tela da ferramenta.</p>
@@ -645,7 +642,6 @@
       </footer>
     </form>
   </ModalFrame>
-</div>
 
 <style>
   .form { padding: 19px 22px 22px; }

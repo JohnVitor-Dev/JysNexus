@@ -305,17 +305,18 @@ fn recentes_com_limite_e_filtro_de_arquivadas() {
         .await
         .unwrap();
         core.list_tools().await.unwrap();
-        core.mark_tool_opened("ferramenta-a").unwrap();
-        core.mark_tool_opened("ferramenta-b").unwrap();
+        core.mark_tool_opened("ferramenta-a").await.unwrap();
+        core.mark_tool_opened("ferramenta-b").await.unwrap();
         core.update_tool_meta(
             "ferramenta-a",
-            &ToolOrgPatch {
+            ToolOrgPatch {
                 status: Some(ToolStatus::Archived),
                 ..Default::default()
             },
         )
+        .await
         .unwrap();
-        let recent = core.recent_tools().unwrap();
+        let recent = core.recent_tools().await.unwrap();
         assert_eq!(recent.len(), 1);
         assert_eq!(recent[0].tool_id, "ferramenta-b");
         core.shutdown().await;

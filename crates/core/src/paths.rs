@@ -4,6 +4,66 @@ use crate::error::{CoreError, Result};
 use crate::model::ResolvedCommand;
 use std::path::{Component, Path, PathBuf};
 
+/// Remove eventual BOM UTF-8 do início de um texto.
+pub fn strip_utf8_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
+/// Grava `bytes` em `path` de forma atômica (arquivo temporário exclusivo no mesmo diretório,
+/// `flush` + `sync_all` e `rename`), preservando opcionalmente `unix_mode`.
+pub fn atomic_write_file(path: &Path, bytes: &[u8], unix_mode: Option<u32>) -> Result<()> {
+    use std::io::Write;
+
+    let parent = path.parent().ok_or_else(|| {
+        CoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("caminho sem diretório: {}", path.display()),
+        ))
+    })?;
+    std::fs::create_dir_all(parent)?;
+    let file_name = path.file_name().ok_or_else(|| {
+        CoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("caminho sem nome de arquivo: {}", path.display()),
+        ))
+    })?;
+    let tmp_path = parent.join(format!(
+        ".{}.tmp-{}",
+        file_name.to_string_lossy(),
+        uuid::Uuid::new_v4().simple()
+    ));
+
+    let result: std::io::Result<()> = (|| {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            if let Some(mode) = unix_mode {
+                options.mode(mode);
+            }
+        }
+        let mut file = options.open(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.flush()?;
+        file.sync_all()?;
+        drop(file);
+        #[cfg(unix)]
+        if let Some(mode) = unix_mode {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(mode))?;
+        }
+        let _ = unix_mode;
+        std::fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    result.map_err(CoreError::Io)
+}
+
 /// Valida um id de ferramenta: kebab-case (`^[a-z0-9]+(?:-[a-z0-9]+)*$`), 2–64 caracteres.
 pub fn is_valid_tool_id(id: &str) -> bool {
     let bytes = id.as_bytes();
