@@ -61,4 +61,4 @@ npm run tauri build                            # verificação de marco/entrega 
 ## Orquestração (Orca)
 
 - Workers trabalham em worktree/branch própria, validam os checks, fazem commit e reportam ao coordenador; o coordenador integra na `master` e limpa worktree + branch.
-- **Modelos permitidos:** `gemini neon medio`, `gemini helium medio`, `gemini hydrogen medio`, `deepseek-v4.1-flash` (priorize resultado com o menor custo).
+- **Modelos permitidos:** `gemini neon medio`, `gemini helium medio`, `gemini hydrogen medio`, `deepseek-v4.1-flash`, `codex gpt-5.6-luna low`, `codex gpt-5.6-luna medio` (priorize resultado com o menor custo).
