@@ -1,0 +1,4 @@
+# Dependência principal (instala PyMuPDF e tabulate como dependências).
+# Instalação única, feita manualmente antes de converter:
+#   python -m pip install -r requirements.txt
+pymupdf4llm>=0.3.0,<0.4.0
