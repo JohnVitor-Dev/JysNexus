@@ -121,6 +121,18 @@ def _plain_text_pdf(path: Path, pages_text: list[str], **kwargs) -> Path:
     )
 
 
+def _expected_out_dir(pdf: Path) -> Path:
+    return pdf.parent / pdf.stem
+
+
+def _expected_md(pdf: Path) -> Path:
+    return _expected_out_dir(pdf) / f"{pdf.stem}.md"
+
+
+def _expected_images(pdf: Path) -> Path:
+    return _expected_out_dir(pdf) / f"{pdf.stem}_images"
+
+
 def _parse_image_links(markdown: str) -> list[tuple[str, str]]:
     links = []
     for match in mod._IMAGE_LINK_RE.finditer(markdown):
@@ -161,10 +173,11 @@ class TextLayoutMetadataTests(TempDirTestCase):
         self.assertEqual(result.image_count, 0)
         self.assertIsNone(result.images_dir)
         self.assertEqual(result.warnings, [])
-        md_path = pdf.with_suffix(".md")
+        md_path = _expected_md(pdf)
         self.assertTrue(md_path.is_file())
         self.assertTrue(Path(result.markdown_path).is_absolute())
-        self.assertFalse((self.tmp / "livro de teste_images").exists())
+        self.assertFalse(_expected_images(pdf).exists())
+        self.assertFalse((self.tmp / "livro de teste.md").exists())
         md = md_path.read_text(encoding="utf-8")
         self.assertIn("# Livro de Teste", md)
         self.assertIn("**Arquivo:** livro de teste.pdf", md)
@@ -202,7 +215,7 @@ class TextLayoutMetadataTests(TempDirTestCase):
             ocr_setup=UNAVAILABLE_OCR,
         )
         self.assertEqual(result.status, "ok", result.error)
-        md = pdf.with_suffix(".md").read_text(encoding="utf-8")
+        md = _expected_md(pdf).read_text(encoding="utf-8")
         self.assertIn("Nome", md)
         self.assertIn("Valor", md)
         self.assertIn("Alfa", md)
@@ -232,10 +245,10 @@ class ImageExtractionTests(TempDirTestCase):
         self.assertEqual(result.status, "ok", result.error)
         self.assertEqual(result.page_count, 1)
         self.assertEqual(result.image_count, 2)
-        images_dir = self.tmp / "Meu Livro Ação_images"
+        images_dir = _expected_images(pdf)
         self.assertTrue(images_dir.is_dir())
         self.assertEqual(result.images_dir, str(images_dir))
-        md = pdf.with_suffix(".md").read_text(encoding="utf-8")
+        md = _expected_md(pdf).read_text(encoding="utf-8")
         self.assertNotIn(str(self.tmp), md)
         self.assertNotIn("raw_images", md)
         links = _parse_image_links(md)
@@ -248,7 +261,7 @@ class ImageExtractionTests(TempDirTestCase):
             self.assertEqual(dest, expected)
             self.assertNotIn("\\", dest)
             self.assertFalse(Path(dest).is_absolute())
-            target = self.tmp / dest
+            target = _expected_out_dir(pdf) / dest
             self.assertTrue(target.is_file(), dest)
             self.assertTrue(target.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
             self.assertIn("página 1", alt)
@@ -281,7 +294,7 @@ class DigitalTextOverImageTests(TempDirTestCase):
         )
         self.assertEqual(result.status, "ok", result.error)
         self.assertEqual(result.image_count, 1)
-        md = pdf.with_suffix(".md").read_text(encoding="utf-8")
+        md = _expected_md(pdf).read_text(encoding="utf-8")
         self.assertIn(
             "Texto digital sobre a imagem que precisa permanecer no markdown.", md
         )
@@ -289,7 +302,7 @@ class DigitalTextOverImageTests(TempDirTestCase):
         links = _parse_image_links(md)
         self.assertEqual(len(links), 1)
         self.assertEqual(links[0][1], "sobreposicao_images/pagina-001-imagem-01.png")
-        self.assertTrue((self.tmp / links[0][1]).is_file())
+        self.assertTrue((_expected_out_dir(pdf) / links[0][1]).is_file())
 
 
 class ScannedEmptyAndOcrTests(TempDirTestCase):
@@ -322,7 +335,7 @@ class ScannedEmptyAndOcrTests(TempDirTestCase):
         self.assertTrue(
             any("TESSDATA_PREFIX" in warning for warning in result.warnings)
         )
-        md = pdf.with_suffix(".md").read_text(encoding="utf-8")
+        md = _expected_md(pdf).read_text(encoding="utf-8")
         self.assertIn("> *Página vazia (sem texto nem imagens).*", md)
         self.assertIn("<!-- Página 3 de 3 -->", md)
         self.assertIn("**Aviso (página 3):** sem texto extraível; OCR não aplicado.", md)
@@ -330,7 +343,7 @@ class ScannedEmptyAndOcrTests(TempDirTestCase):
         links = _parse_image_links(md)
         self.assertEqual(len(links), 1)
         self.assertEqual(links[0][1], "misto_images/pagina-003-imagem-01.png")
-        self.assertTrue((self.tmp / links[0][1]).is_file())
+        self.assertTrue((_expected_out_dir(pdf) / links[0][1]).is_file())
 
     def test_cli_report_lists_pages_without_ocr_and_how_to_enable(self) -> None:
         pdf = self._mixed_pdf()
@@ -341,7 +354,7 @@ class ScannedEmptyAndOcrTests(TempDirTestCase):
         text = out.getvalue()
         self.assertIn("[OK]", text)
         self.assertIn(str(pdf.resolve()), text)
-        self.assertIn(str(pdf.with_suffix(".md").resolve()), text)
+        self.assertIn(str(_expected_md(pdf).resolve()), text)
         self.assertIn("sem OCR nas páginas 3", text)
         self.assertIn("Páginas sem OCR: 3", text)
         self.assertIn("Tesseract", text)
@@ -371,13 +384,13 @@ class ScannedEmptyAndOcrTests(TempDirTestCase):
         self.assertEqual(ocr_mock.call_count, 1)
         self.assertEqual(result.ocr_pages, [3])
         self.assertEqual(result.pages_without_ocr, [])
-        md = pdf.with_suffix(".md").read_text(encoding="utf-8")
+        md = _expected_md(pdf).read_text(encoding="utf-8")
         self.assertIn("<!-- OCR aplicado na página 3 (idioma: por+eng) -->", md)
         self.assertIn("Texto reconhecido por OCR na pagina escaneada.", md)
         self.assertNotIn("**Aviso (página 3):**", md)
         links = _parse_image_links(md)
         self.assertEqual(links[0][1], "misto_images/pagina-003-imagem-01.png")
-        self.assertTrue((self.tmp / links[0][1]).is_file())
+        self.assertTrue((_expected_out_dir(pdf) / links[0][1]).is_file())
 
     def test_ocr_returning_no_text_is_reported_as_warning(self) -> None:
         pdf = _create_pdf(
@@ -395,7 +408,7 @@ class ScannedEmptyAndOcrTests(TempDirTestCase):
         self.assertEqual(result.status, "ok", result.error)
         self.assertEqual(result.pages_without_ocr, [1])
         self.assertTrue(any("OCR não reconheceu texto útil" in w for w in result.warnings))
-        md = pdf.with_suffix(".md").read_text(encoding="utf-8")
+        md = _expected_md(pdf).read_text(encoding="utf-8")
         self.assertIn("OCR não reconheceu texto útil", md)
 
     def test_zero_page_pdf_generates_header_with_warning(self) -> None:
@@ -410,10 +423,10 @@ class ScannedEmptyAndOcrTests(TempDirTestCase):
         self.assertEqual(result.page_count, 0)
         self.assertEqual(result.image_count, 0)
         self.assertTrue(any("PDF sem páginas" in w for w in result.warnings))
-        md = pdf.with_suffix(".md").read_text(encoding="utf-8")
+        md = _expected_md(pdf).read_text(encoding="utf-8")
         self.assertIn("# vazio", md)
         self.assertIn("*PDF sem páginas.*", md)
-        self.assertFalse((self.tmp / "vazio_images").exists())
+        self.assertFalse(_expected_images(pdf).exists())
 
 
 class OcrDetectionTests(TempDirTestCase):
@@ -517,11 +530,11 @@ class ErrorHandlingBatchTests(TempDirTestCase):
             err=err,
         )
         self.assertEqual(code, mod.EXIT_ERROR)
-        self.assertTrue(valid_a.with_suffix(".md").is_file())
-        self.assertTrue(valid_b.with_suffix(".md").is_file())
-        self.assertFalse(invalid.with_suffix(".md").exists())
-        self.assertFalse(corrupt.with_suffix(".md").exists())
-        self.assertFalse(encrypted.with_suffix(".md").exists())
+        self.assertTrue(_expected_md(valid_a).is_file())
+        self.assertTrue(_expected_md(valid_b).is_file())
+        self.assertFalse(_expected_md(invalid).exists())
+        self.assertFalse(_expected_md(corrupt).exists())
+        self.assertFalse(_expected_md(encrypted).exists())
         text = out.getvalue()
         self.assertIn("[ERRO]", text)
         self.assertIn("2 convertido(s)", text)
@@ -561,7 +574,7 @@ class ErrorHandlingBatchTests(TempDirTestCase):
         with mock.patch.object(mod.os, "scandir", side_effect=fake_scandir):
             code = mod.main(["--sem-ocr", str(blocked), str(valid)], out=out, err=err)
         self.assertEqual(code, mod.EXIT_ERROR)
-        self.assertTrue(valid.with_suffix(".md").is_file())
+        self.assertTrue(_expected_md(valid).is_file())
         summary = out.getvalue()
         self.assertIn("Sem permissão para ler o diretório", summary)
         self.assertIn("1 convertido(s)", summary)
@@ -572,7 +585,8 @@ class ErrorHandlingBatchTests(TempDirTestCase):
             self.tmp / "protegido.pdf",
             ["Texto original do livro com conteudo suficiente."],
         )
-        md = pdf.with_suffix(".md")
+        md = _expected_md(pdf)
+        md.parent.mkdir(parents=True, exist_ok=True)
         md.write_text("SENTINELA ORIGINAL", encoding="utf-8")
         result = mod.convert_pdf(
             pdf,
@@ -601,7 +615,8 @@ class OverwriteProtectionTests(TempDirTestCase):
             self.tmp / "livro.pdf",
             ["Conteudo novo do livro com texto suficiente para extracao."],
         )
-        md = pdf.with_suffix(".md")
+        md = _expected_md(pdf)
+        md.parent.mkdir(parents=True, exist_ok=True)
         md.write_text("NAO SOBRESCREVER", encoding="utf-8")
         out, err = io.StringIO(), io.StringIO()
         code = mod.main(["--sem-ocr", str(pdf)], out=out, err=err)
@@ -621,9 +636,9 @@ class OverwriteProtectionTests(TempDirTestCase):
                 }
             ],
         )
-        md = pdf.with_suffix(".md")
-        images_dir = self.tmp / "ilustrado_images"
-        images_dir.mkdir()
+        md = _expected_md(pdf)
+        images_dir = _expected_images(pdf)
+        images_dir.mkdir(parents=True)
         old_file = images_dir / "arquivo_antigo.png"
         old_file.write_bytes(b"antigo")
 
@@ -646,7 +661,8 @@ class OverwriteProtectionTests(TempDirTestCase):
     def test_overwrite_failure_on_corrupt_pdf_preserves_old_output(self) -> None:
         pdf = self.tmp / "antigo.pdf"
         pdf.write_bytes(b"arquivo quebrado")
-        md = pdf.with_suffix(".md")
+        md = _expected_md(pdf)
+        md.parent.mkdir(parents=True, exist_ok=True)
         md.write_text("CONTEUDO ANTIGO", encoding="utf-8")
         out, err = io.StringIO(), io.StringIO()
         code = mod.main(["--sobrescrever", str(pdf)], out=out, err=err)
@@ -686,7 +702,7 @@ class NamesAndBatchTests(TempDirTestCase):
             (pdf_a, "Primeiro livro"),
             (pdf_b, "Segundo livro"),
         ):
-            md = pdf.with_suffix(".md")
+            md = _expected_md(pdf)
             self.assertTrue(md.is_file(), md)
             content = md.read_text(encoding="utf-8")
             self.assertIn(text, content)
@@ -696,9 +712,9 @@ class NamesAndBatchTests(TempDirTestCase):
                 links[0][1],
                 f"{pdf.stem}_images/pagina-001-imagem-01.png",
             )
-            self.assertTrue((pdf.parent / links[0][1]).is_file())
-        self.assertTrue((pdf_a.parent / f"{pdf_a.stem}_images").is_dir())
-        self.assertTrue((pdf_b.parent / f"{pdf_b.stem}_images").is_dir())
+            self.assertTrue((_expected_out_dir(pdf) / links[0][1]).is_file())
+        self.assertTrue(_expected_images(pdf_a).is_dir())
+        self.assertTrue(_expected_images(pdf_b).is_dir())
 
     def test_duplicate_input_is_processed_once(self) -> None:
         pdf = _plain_text_pdf(
@@ -725,8 +741,8 @@ class NamesAndBatchTests(TempDirTestCase):
         out1, err1 = io.StringIO(), io.StringIO()
         code1 = mod.main(["--sem-ocr", str(root)], out=out1, err=err1)
         self.assertEqual(code1, mod.EXIT_OK, out1.getvalue() + err1.getvalue())
-        self.assertTrue(top.with_suffix(".md").is_file())
-        self.assertFalse(nested.with_suffix(".md").exists())
+        self.assertTrue(_expected_md(top).is_file())
+        self.assertFalse(_expected_md(nested).exists())
 
         out2, err2 = io.StringIO(), io.StringIO()
         code2 = mod.main(
@@ -735,7 +751,7 @@ class NamesAndBatchTests(TempDirTestCase):
         self.assertEqual(code2, mod.EXIT_OVERWRITE)
         self.assertIn("[CONFLITO]", out2.getvalue())
         # O PDF aninhado é processado mesmo quando o do topo está em conflito.
-        self.assertTrue(nested.with_suffix(".md").is_file())
+        self.assertTrue(_expected_md(nested).is_file())
 
     def test_conflicting_output_names_between_distinct_inputs(self) -> None:
         # Simula dois PDFs cujos caminhos normalizam para a mesma chave de saída
@@ -763,8 +779,8 @@ class NamesAndBatchTests(TempDirTestCase):
         conflicting = [r for r in results if r.status == "error"]
         self.assertEqual(len(conflicting), 1)
         self.assertIn("Conflito de nome de saída", conflicting[0].error or "")
-        self.assertTrue(first.with_suffix(".md").is_file())
-        self.assertFalse(second.with_suffix(".md").exists())
+        self.assertTrue(_expected_md(first).is_file())
+        self.assertFalse(_expected_md(second).exists())
 
 
 class ChunkingTests(TempDirTestCase):
@@ -794,7 +810,7 @@ class ChunkingTests(TempDirTestCase):
         self.assertEqual(len(calls), 4)
         self.assertTrue(all(len(chunk) <= 2 for chunk in calls))
         self.assertEqual([p for chunk in calls for p in chunk], list(range(7)))
-        md = pdf.with_suffix(".md").read_text(encoding="utf-8")
+        md = _expected_md(pdf).read_text(encoding="utf-8")
         positions = []
         for page in range(1, 8):
             marker = f"<!-- Página {page} de 7 -->"
@@ -814,7 +830,7 @@ class DialogAndCliTests(TempDirTestCase):
         with mock.patch.object(mod, "select_pdfs_dialog", return_value=[pdf]):
             code = mod.main(["--sem-ocr"], out=out, err=err)
         self.assertEqual(code, mod.EXIT_OK, out.getvalue() + err.getvalue())
-        self.assertTrue(pdf.with_suffix(".md").is_file())
+        self.assertTrue(_expected_md(pdf).is_file())
         self.assertIn("1 convertido(s)", out.getvalue())
         # Sem entradas posicionais, mas com --sem-ocr, o diálogo também abre.
         out2, err2 = io.StringIO(), io.StringIO()
@@ -898,6 +914,49 @@ class DialogAndCliTests(TempDirTestCase):
         code2 = mod.main([str(empty_dir)], out=out2, err=err2)
         self.assertEqual(code2, mod.EXIT_ERROR)
         self.assertIn("Nenhum arquivo PDF encontrado", out2.getvalue())
+
+
+class RootFolderAndChaptersTests(TempDirTestCase):
+    def test_outputs_and_chapters_live_inside_pdf_root_folder(self) -> None:
+        pdf = _create_pdf(
+            self.tmp / "meu-livro.pdf",
+            [
+                {
+                    "text": "Capitulo Um\nConteudo do primeiro capitulo com texto suficiente.",
+                    "images": [((72, 160, 272, 260), "Figura Um")],
+                },
+                {
+                    "text": "Capitulo Dois\nConteudo do segundo capitulo com texto suficiente.",
+                },
+            ],
+            title="Meu Livro",
+            toc=[[1, "Capitulo Um", 1], [1, "Capitulo Dois", 2]],
+        )
+        result = mod.convert_pdf(
+            pdf,
+            mod.ConversionOptions(ocr_enabled=False),
+            ocr_setup=UNAVAILABLE_OCR,
+        )
+        self.assertEqual(result.status, "ok", result.error)
+        out_dir = _expected_out_dir(pdf)
+        md_path = _expected_md(pdf)
+        images_dir = _expected_images(pdf)
+        self.assertTrue(out_dir.is_dir())
+        self.assertTrue(md_path.is_file())
+        self.assertTrue(images_dir.is_dir())
+
+        chapters_dir = mod.split_markdown_chapters(md_path)
+        self.assertEqual(chapters_dir, out_dir / "meu-livro_capitulos")
+        self.assertTrue(chapters_dir.is_dir())
+        self.assertEqual(
+            sorted(p.name for p in chapters_dir.iterdir()),
+            ["01-capitulo-um.md", "02-capitulo-dois.md"],
+        )
+        # Somente o PDF e sua pasta raiz ficam no diretório original.
+        self.assertEqual(
+            sorted(p.name for p in self.tmp.iterdir()),
+            ["meu-livro", "meu-livro.pdf"],
+        )
 
 
 if __name__ == "__main__":

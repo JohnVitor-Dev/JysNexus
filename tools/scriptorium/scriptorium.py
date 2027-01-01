@@ -526,12 +526,16 @@ def _build_markdown_header(
     return "\n".join(lines) + "\n"
 
 
+def _output_dir_for(pdf_path: Path) -> Path:
+    return pdf_path.parent / pdf_path.stem
+
+
 def _image_folder_for(pdf_path: Path) -> Path:
-    return pdf_path.parent / f"{pdf_path.stem}_images"
+    return _output_dir_for(pdf_path) / f"{pdf_path.stem}_images"
 
 
 def _markdown_path_for(pdf_path: Path) -> Path:
-    return pdf_path.with_suffix(".md")
+    return _output_dir_for(pdf_path) / f"{pdf_path.stem}.md"
 
 
 _PAGE_MARKER_RE = re.compile(r"^<!-- Página (\d+) de (\d+) -->\s*$", re.MULTILINE)
@@ -755,6 +759,12 @@ def _write_page(
 
 
 def _validate_existing_targets(md_path: Path, images_dir: Path) -> None:
+    output_dir = md_path.parent
+    if output_dir.exists() and not output_dir.is_dir():
+        raise ConversionError(
+            f"O diretório de saída {output_dir} existe como arquivo e não pode ser "
+            "substituído automaticamente. Remova-o manualmente."
+        )
     if md_path.exists() and md_path.is_dir():
         raise ConversionError(
             f"A saída Markdown {md_path} existe como diretório e não pode ser "
@@ -803,6 +813,9 @@ def _commit_outputs(
     _validate_existing_targets(md_path, images_dir)
     if not overwrite and (md_path.exists() or images_dir.exists()):
         raise OutputConflictError(_conflict_message(md_path, images_dir))
+
+    parent_existed = parent.exists()
+    parent.mkdir(parents=True, exist_ok=True)
 
     token = uuid.uuid4().hex[:12]
     tmp_md = parent / f".{md_path.name}.tmp-{token}"
@@ -854,6 +867,11 @@ def _commit_outputs(
             pass
         _remove_file_quietly(tmp_md)
         _remove_dir_quietly(tmp_img)
+        if not parent_existed:
+            try:
+                parent.rmdir()
+            except OSError:
+                pass
         raise
     else:
         if md_backed_up:
@@ -1495,10 +1513,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser = _PtBrArgumentParser(
         prog=PROG,
         description=(
-            "Converte livros PDF em Markdown usando PyMuPDF4LLM, com extração de "
-            "imagens para uma subpasta ao lado de cada PDF. Sem argumentos, abre "
-            "o diálogo local de seleção de PDFs quando disponível. A conversão é "
-            "offline e nunca baixa modelos, fontes ou pacotes."
+            "Converte livros PDF em Markdown usando PyMuPDF4LLM, reunindo o "
+            "Markdown, imagens e capítulos em uma pasta <nome>/ ao lado de cada PDF. "
+            "Sem argumentos, abre o diálogo local de seleção de PDFs quando disponível. "
+            "A conversão é offline e nunca baixa modelos, fontes ou pacotes."
         ),
         epilog=(
             "Exemplos:\n"
@@ -1507,10 +1525,10 @@ def build_parser() -> argparse.ArgumentParser:
             f"  python scriptorium.py --recursivo pasta_de_livros\n"
             f"  python scriptorium.py --sobrescrever livro.pdf\n"
             f"  python scriptorium.py --sem-ocr livro.pdf\n\n"
-            f"  python scriptorium.py --separar livro.md\n\n"
+            f"  python scriptorium.py --separar livro/livro.md\n\n"
             "Saída por PDF:\n"
-            "  <pasta>/<nome>.md e, quando houver imagens, <pasta>/<nome>_images/\n"
-            "  com referências relativas no Markdown.\n\n"
+            "  <pasta>/<nome>/<nome>.md e, quando houver imagens,\n"
+            "  <pasta>/<nome>/<nome>_images/ com referências relativas no Markdown.\n\n"
             "Códigos de saída: 0 = sucesso (pode haver avisos); 1 = uma ou mais "
             "falhas; 2 = uso/entrada inválidos ou diálogo indisponível; "
             "3 = saída existente sem --sobrescrever."
