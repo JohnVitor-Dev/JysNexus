@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { ArrowUpRight, RotateCw, Search, Wrench } from 'lucide-svelte';
+  import { ArrowDownToLine, ArrowUpRight, RotateCw, Search, Wrench } from 'lucide-svelte';
   import type { OrganizationView, SearchHit, Tool } from '../lib/api';
   import { normalizeText, searchableToolText, toolTypeLabels, trapFocus } from '../lib/presentation';
 
-  type Action = { id: string; title: string; detail: string; run: () => void; icon: 'rescan' | 'new' | 'problems' };
+  type Action = { id: string; title: string; detail: string; run: () => void; icon: 'rescan' | 'new' | 'problems' | 'update' };
   let {
     tools,
     organization,
@@ -183,7 +183,7 @@
           aria-selected={activeIndex === toolResults.length + index}
           onclick={() => chooseAndClose(toolResults.length + index)}
         >
-          <span class="result-mark">{#if action.icon === 'rescan'}<RotateCw size={15} />{:else if action.icon === 'new'}<Wrench size={15} />{:else}<ArrowUpRight size={15} />{/if}</span>
+          <span class="result-mark">{#if action.icon === 'rescan'}<RotateCw size={15} />{:else if action.icon === 'new'}<Wrench size={15} />{:else if action.icon === 'update'}<ArrowDownToLine size={15} />{:else}<ArrowUpRight size={15} />{/if}</span>
           <span class="result-copy"><strong>{action.title}</strong><small>{action.detail}</small></span>
           <ArrowUpRight size={14} aria-hidden="true" />
         </button>

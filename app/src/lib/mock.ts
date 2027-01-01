@@ -24,6 +24,8 @@ import type {
   ToolSnapshot,
   ToolSource,
   ToolStatus,
+  UpdateInfo,
+  UpdateProgress,
 } from './api';
 import { api as realApi } from './api';
 
@@ -764,6 +766,15 @@ const mockApi = {
     if (!preferences['shortcut.terminal.argv']) throw new Error('Atalho não configurado (shortcut.terminal.argv); defina a lista de argumentos em Preferências.');
     if (!tools.some((tool) => tool.id === toolId)) throw new Error('Ferramenta não encontrada.');
   },
+  async getAppVersion(): Promise<string> {
+    return '0.1.0';
+  },
+  async checkForUpdate(): Promise<UpdateInfo | null> {
+    return null;
+  },
+  async installUpdate(): Promise<void> {
+    // Em modo mock não reinicia o processo.
+  },
 };
 
 const mockEvents = {
@@ -784,6 +795,11 @@ const mockEvents = {
   },
   onOrganizationChanged(handler: (organization: OrganizationView) => void) {
     const wrapped: CoreEventHandlers = { onOrganizationChanged: handler };
+    handlers.add(wrapped);
+    return Promise.resolve(() => handlers.delete(wrapped));
+  },
+  onUpdateProgress(handler: (progress: UpdateProgress) => void) {
+    const wrapped: CoreEventHandlers = { onUpdateProgress: handler };
     handlers.add(wrapped);
     return Promise.resolve(() => handlers.delete(wrapped));
   },

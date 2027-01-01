@@ -3,6 +3,7 @@
 pub mod commands;
 pub mod paths;
 pub mod state;
+pub mod updater;
 
 use jysnexus_core::model::{CoreConfig, CoreEvent};
 use jysnexus_core::Core;
@@ -46,6 +47,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -56,6 +58,7 @@ pub fn run() {
                 .map(|path| path.to_path_buf());
             let state = AppState::new();
             app.manage(state.clone());
+            app.manage(updater::UpdaterState::new());
             let handle = app.handle().clone();
 
             // A janela não espera resolução de paths (SQLite), abertura do core nem varredura.
@@ -140,6 +143,9 @@ pub fn run() {
             commands::open_tool_folder,
             commands::open_tool_editor,
             commands::open_tool_terminal,
+            updater::get_app_version,
+            updater::check_for_update,
+            updater::install_update,
         ])
         .build(tauri::generate_context!())
         .expect("erro ao executar o JysNexus")

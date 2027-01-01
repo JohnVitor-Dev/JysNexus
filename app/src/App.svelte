@@ -3,6 +3,7 @@
   import {
     AppWindow,
     ArchiveRestore,
+    ArrowDownToLine,
     Box,
     Boxes,
     ChevronRight,
@@ -29,6 +30,7 @@
     Tool,
     ToolSnapshot,
     ToolType,
+    UpdateInfo,
   } from './lib/api';
   import { errorMessage } from './lib/api';
   import { defaultBindings, type AppBindings } from './lib/bindings';
@@ -42,15 +44,17 @@
   import PreferencesDialog from './components/PreferencesDialog.svelte';
   import Problems from './components/Problems.svelte';
   import ToolDetail from './components/ToolDetail.svelte';
+  import UpdateDialog from './components/UpdateDialog.svelte';
 
   let { bindings = defaultBindings }: { bindings?: AppBindings } = $props();
   type Page = 'catalog' | 'problems' | 'orphans';
-  type ModalKind = 'palette' | 'help' | 'add-tool' | 'preferences' | 'collections';
+  type ModalKind = 'palette' | 'help' | 'add-tool' | 'preferences' | 'collections' | 'update';
   type Toast = { id: number; message: string; kind: 'success' | 'error' | 'info' };
 
   let snapshot = $state<ToolSnapshot | null>(null);
   let organization = $state<OrganizationView | null>(null);
   let recents = $state<RecentTool[]>([]);
+  let availableUpdate = $state<UpdateInfo | null>(null);
   let loading = $state(true);
   let loadError = $state('');
   let scanning = $state(false);
@@ -169,10 +173,34 @@
       organization = org;
       recents = recentList;
       loadError = '';
+      void checkUpdatesSilently();
     } catch (error) {
       loadError = errorMessage(error);
     } finally {
       loading = false;
+    }
+  }
+
+  async function checkUpdatesSilently(): Promise<void> {
+    try {
+      const update = await bindings.api.checkForUpdate();
+      if (update) availableUpdate = update;
+    } catch {
+      // Falha de rede na checagem inicial é silenciosa para não interromper o uso.
+    }
+  }
+
+  async function checkUpdatesManually(): Promise<void> {
+    try {
+      const update = await bindings.api.checkForUpdate();
+      availableUpdate = update;
+      if (update) {
+        openModal('update');
+      } else {
+        addToast('Você já está na versão mais recente do JysNexus.', 'info');
+      }
+    } catch (error) {
+      addToast(`Não foi possível verificar atualizações: ${errorMessage(error)}`, 'error');
     }
   }
 
@@ -475,6 +503,23 @@
     </div>
 
     <div class="sidebar-bottom" aria-label="Manutenção">
+      {#if availableUpdate}
+        <button
+          class="nav-item update-nav-item"
+          type="button"
+          onclick={() => openModal('update')}
+          aria-label={`Atualização disponível: v${availableUpdate.version}`}
+          title={sidebarCollapsed ? `Atualização disponível: v${availableUpdate.version}` : undefined}
+        >
+          <ArrowDownToLine size={16} aria-hidden="true" />
+          {#if !sidebarCollapsed}
+            <span class="nav-text">Atualizar</span>
+            <span class="issue-count update-count">v{availableUpdate.version}</span>
+          {:else}
+            <span class="issue-count update-count" aria-hidden="true">!</span>
+          {/if}
+        </button>
+      {/if}
       <button
         class={page === 'problems' && !selectedId ? 'nav-item active' : 'nav-item'}
         type="button"
@@ -631,6 +676,7 @@
       { id: 'rescan', title: 'Reescanear ferramentas', detail: 'Atualizar o catálogo local', icon: 'rescan', run: () => { closeModal(); void rescan(); } },
       { id: 'add-tool', title: 'Adicionar ferramenta', detail: 'Catalogar uma pasta existente no computador', icon: 'new', run: () => openModal('add-tool') },
       { id: 'problems', title: 'Ir para Problemas', detail: 'Ver erros e avisos do catálogo', icon: 'problems', run: () => { closeModal(); selectedId = null; page = 'problems'; } },
+      { id: 'check-updates', title: 'Verificar atualizações', detail: 'Buscar nova versão do JysNexus', icon: 'update', run: () => { closeModal(); void checkUpdatesManually(); } },
     ]}
   />
 {/if}
@@ -644,7 +690,17 @@
   />
 {/if}
 {#if activeModal === 'preferences'}
-  <PreferencesDialog {bindings} onClose={closeModal} onToast={addToast} />
+  <PreferencesDialog
+    {bindings}
+    {availableUpdate}
+    onUpdateFound={(update) => { availableUpdate = update; }}
+    onOpenUpdate={() => openModal('update')}
+    onClose={closeModal}
+    onToast={addToast}
+  />
+{/if}
+{#if activeModal === 'update' && availableUpdate}
+  <UpdateDialog update={availableUpdate} {bindings} onClose={closeModal} />
 {/if}
 {#if activeModal === 'help'}<KeyboardHelp onClose={closeModal} />{/if}
 {#if activeModal === 'add-tool'}
@@ -853,6 +909,23 @@
 
   .orphan-count {
     background: var(--color-accent-soft);
+    color: var(--color-accent-hover);
+  }
+
+  .update-nav-item {
+    border-color: rgba(139, 92, 246, 0.28);
+    background: var(--color-accent-soft);
+    color: var(--color-text);
+  }
+
+  .update-nav-item:hover:not(:disabled) {
+    border-color: rgba(139, 92, 246, 0.48);
+    background: rgba(139, 92, 246, 0.22);
+    color: var(--color-text);
+  }
+
+  .update-count {
+    background: rgba(139, 92, 246, 0.22);
     color: var(--color-accent-hover);
   }
 

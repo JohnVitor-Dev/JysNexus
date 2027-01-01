@@ -442,7 +442,38 @@ export const api = {
   openToolTerminal(toolId: string): Promise<void> {
     return invoke<void>('open_tool_terminal', { toolId });
   },
+
+  getAppVersion(): Promise<string> {
+    return invoke<string>('get_app_version');
+  },
+
+  checkForUpdate(): Promise<UpdateInfo | null> {
+    return invoke<UpdateInfo | null>('check_for_update');
+  },
+
+  installUpdate(): Promise<void> {
+    return invoke<void>('install_update');
+  },
 };
+
+// ---------------------------------------------------------------------------
+// Atualização do aplicativo
+// ---------------------------------------------------------------------------
+
+export interface UpdateInfo {
+  version: string;
+  currentVersion: string;
+  date?: string | null;
+  body?: string | null;
+}
+
+export type UpdatePhase = 'downloading' | 'installing' | 'restarting';
+
+export interface UpdateProgress {
+  phase: UpdatePhase;
+  downloaded: number;
+  total?: number | null;
+}
 
 // ---------------------------------------------------------------------------
 // Eventos (listen)
@@ -453,6 +484,7 @@ export interface CoreEventHandlers {
   onRunLog?: (entry: LogEntry) => void;
   onRunStatus?: (run: RunRecord) => void;
   onOrganizationChanged?: (organization: OrganizationView) => void;
+  onUpdateProgress?: (progress: UpdateProgress) => void;
 }
 
 export const events = {
@@ -472,6 +504,10 @@ export const events = {
     return listen<RunRecord>('run://status', (event) => handler(event.payload));
   },
 
+  onUpdateProgress(handler: (progress: UpdateProgress) => void): Promise<UnlistenFn> {
+    return listen<UpdateProgress>('updater://progress', (event) => handler(event.payload));
+  },
+
   /** Registra os listeners de uma vez e devolve uma função para removê-los. */
   async subscribe(handlers: CoreEventHandlers): Promise<() => void> {
     const unlisteners: UnlistenFn[] = [];
@@ -487,6 +523,9 @@ export const events = {
       }
       if (handlers.onOrganizationChanged) {
         unlisteners.push(await events.onOrganizationChanged(handlers.onOrganizationChanged));
+      }
+      if (handlers.onUpdateProgress) {
+        unlisteners.push(await events.onUpdateProgress(handlers.onUpdateProgress));
       }
     } catch (error) {
       for (const unlisten of unlisteners) unlisten();

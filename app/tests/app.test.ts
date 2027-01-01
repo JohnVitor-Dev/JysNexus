@@ -436,4 +436,55 @@ describe('interface do JysNexus (v2 — Catálogo)', () => {
     );
     expect(setPreference).toHaveBeenCalledWith('shortcut.terminal.argv', '["wt", "-d", "{path}"]');
   });
+
+  it('exibe botão de atualização na sidebar, abre o diálogo com notas e trata erro/nova tentativa', async () => {
+    const checkForUpdate = vi.fn(async () => ({
+      version: '0.2.0',
+      currentVersion: '0.1.0',
+      date: '2027-01-01T12:00:00Z',
+      body: '- Novo sistema de atualização automática\n- Correções gerais',
+    }));
+    let attempts = 0;
+    const installUpdate = vi.fn(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('Conexão interrompida.');
+    });
+    const bindings = createBindings({ checkForUpdate, installUpdate });
+    render(App, { props: { bindings } });
+    await screen.findByRole('heading', { name: 'Todas as ferramentas' });
+
+    const updateButton = await screen.findByRole('button', { name: 'Atualização disponível: v0.2.0' });
+    await userEvent.click(updateButton);
+
+    const dialog = await screen.findByRole('dialog', { name: 'Atualização disponível' });
+    expect(within(dialog).getByText('v0.1.0')).toBeInTheDocument();
+    expect(within(dialog).getByText('v0.2.0')).toBeInTheDocument();
+    expect(await within(dialog).findByText('Novo sistema de atualização automática')).toBeInTheDocument();
+
+    await userEvent.click(within(dialog).getByRole('button', { name: /Atualizar e reiniciar/ }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Conexão interrompida.');
+
+    await userEvent.click(within(dialog).getByRole('button', { name: /Tentar novamente/ }));
+    await waitFor(() => expect(installUpdate).toHaveBeenCalledTimes(2));
+  });
+
+  it('permite verificar atualizações manualmente em Preferências e ignora falha silenciosa na inicialização', async () => {
+    const checkForUpdate = vi
+      .fn<() => Promise<null>>()
+      .mockRejectedValueOnce(new Error('Sem internet'))
+      .mockResolvedValueOnce(null);
+    const bindings = createBindings({ checkForUpdate });
+    render(App, { props: { bindings } });
+    await screen.findByRole('heading', { name: 'Todas as ferramentas' });
+
+    expect(screen.queryByRole('button', { name: /Atualização disponível/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Sem internet/)).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /Preferências/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Preferências' });
+    expect(await within(dialog).findByText('JysNexus v0.1.0')).toBeInTheDocument();
+
+    await userEvent.click(within(dialog).getByRole('button', { name: /Verificar atualizações/ }));
+    expect(await within(dialog).findByText('Você já está na versão mais recente.')).toBeInTheDocument();
+  });
 });
