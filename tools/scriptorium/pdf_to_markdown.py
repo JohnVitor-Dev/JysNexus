@@ -38,7 +38,7 @@ except Exception as _exc:  # pragma: no cover - depende do ambiente de instalaç
     _IMPORT_ERROR = _exc
 
 VERSION = "0.1.0"
-PROG = "pdf-to-markdown"
+PROG = "Scriptorium"
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -73,6 +73,10 @@ class OutputConflictError(ConversionError):
 
 class DialogUnavailableError(Exception):
     """Não foi possível abrir o diálogo gráfico de seleção de arquivos."""
+
+
+class ChapterSplitError(Exception):
+    """Não foi possível separar um Markdown pelos capítulos do sumário."""
 
 
 @dataclass
@@ -528,6 +532,68 @@ def _image_folder_for(pdf_path: Path) -> Path:
 
 def _markdown_path_for(pdf_path: Path) -> Path:
     return pdf_path.with_suffix(".md")
+
+
+_PAGE_MARKER_RE = re.compile(r"^<!-- Página (\d+) de (\d+) -->\s*$", re.MULTILINE)
+_TOC_ENTRY_RE = re.compile(r"^(?P<indent> *)- (?P<title>.+?) — página (?P<page>\d+)\s*$")
+
+
+def split_markdown_chapters(markdown_path: Path, *, overwrite: bool = False) -> Path:
+    """Separa um Markdown convertido em arquivos pelos capítulos do sumário.
+
+    Usa apenas o sumário gerado pela ferramenta e os marcadores de página, de
+    modo que títulos repetidos no corpo não causem cortes incorretos.
+    """
+    markdown_path = Path(markdown_path)
+    if not markdown_path.is_file():
+        raise ChapterSplitError(f"Markdown não encontrado: {markdown_path}")
+    if markdown_path.suffix.lower() != ".md":
+        raise ChapterSplitError(f"A entrada precisa ter extensão .md: {markdown_path}")
+    try:
+        content = markdown_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ChapterSplitError(f"Não foi possível ler o Markdown: {exc}") from exc
+
+    toc_start = re.search(r"^## Sumário\s*$", content, re.MULTILINE)
+    if not toc_start:
+        raise ChapterSplitError("O Markdown não contém um sumário reconhecível (## Sumário).")
+    toc_end = re.search(r"^<!-- Página \d+ de \d+ -->\s*$", content[toc_start.end():], re.MULTILINE)
+    toc_text = content[toc_start.end(): toc_start.end() + toc_end.start()] if toc_end else content[toc_start.end():]
+    chapters: list[tuple[str, int]] = []
+    for line in toc_text.splitlines():
+        match = _TOC_ENTRY_RE.match(line)
+        if match and len(match.group("indent")) == 0:
+            title = re.sub(r"[\\`*_{}\[\]<>]", "", match.group("title")).strip()
+            if title and not title.lower() in {item[0].lower() for item in chapters}:
+                chapters.append((title, int(match.group("page"))))
+    if not chapters:
+        raise ChapterSplitError("O sumário não contém capítulos de nível 1 com páginas.")
+
+    markers = list(_PAGE_MARKER_RE.finditer(content))
+    marker_by_page = {int(match.group(1)): match for match in markers}
+    missing = [page for _, page in chapters if page not in marker_by_page]
+    if missing:
+        raise ChapterSplitError("Não encontrei marcadores para as páginas do sumário: " + ", ".join(map(str, missing)))
+    chapters.sort(key=lambda item: item[1])
+    if any(chapters[index][1] == chapters[index - 1][1] for index in range(1, len(chapters))):
+        raise ChapterSplitError("O sumário contém capítulos diferentes iniciando na mesma página.")
+
+    output_dir = markdown_path.parent / f"{markdown_path.stem}_capitulos"
+    if output_dir.exists() and not overwrite:
+        raise ChapterSplitError(f"A pasta de capítulos já existe: {output_dir}. Use --sobrescrever.")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    used_names: set[str] = set()
+    for index, (title, page) in enumerate(chapters, start=1):
+        start = marker_by_page[page].start()
+        end = marker_by_page[chapters[index][1]].start() if index < len(chapters) else len(content)
+        body = content[start:end].strip() + "\n"
+        safe = re.sub(r"[^0-9A-Za-zÀ-ÿ]+", "-", title).strip("-").lower() or f"capitulo-{index:02d}"
+        filename = f"{index:02d}-{safe}.md"
+        if filename in used_names:
+            filename = f"{index:02d}-capitulo.md"
+        used_names.add(filename)
+        (output_dir / filename).write_text(f"# {title}\n\n{body}", encoding="utf-8")
+    return output_dir
 
 
 def _rewrite_markdown_images(
@@ -1441,6 +1507,7 @@ def build_parser() -> argparse.ArgumentParser:
             f"  python pdf_to_markdown.py --recursivo pasta_de_livros\n"
             f"  python pdf_to_markdown.py --sobrescrever livro.pdf\n"
             f"  python pdf_to_markdown.py --sem-ocr livro.pdf\n\n"
+            f"  python pdf_to_markdown.py --separar livro.md\n\n"
             "Saída por PDF:\n"
             "  <pasta>/<nome>.md e, quando houver imagens, <pasta>/<nome>_images/\n"
             "  com referências relativas no Markdown.\n\n"
@@ -1510,6 +1577,14 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "tamanho do bloco de páginas processado por vez, para reduzir memória "
             f"(padrão: {DEFAULT_CHUNK_PAGES})."
+        ),
+    )
+    parser.add_argument(
+        "--separar",
+        metavar="MARKDOWN",
+        help=(
+            "separa o Markdown convertido em capítulos usando o sumário; gera "
+            "uma pasta <nome>_capitulos ao lado do arquivo."
         ),
     )
     return parser
@@ -1631,6 +1706,17 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None, err: TextI
     stderr = err if err is not None else sys.stderr
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.separar:
+        try:
+            output_dir = split_markdown_chapters(
+                Path(args.separar), overwrite=bool(args.sobrescrever)
+            )
+        except ChapterSplitError as exc:
+            stderr.write(f"erro: {exc}\n")
+            return EXIT_OVERWRITE if "já existe" in str(exc) else EXIT_ERROR
+        stdout.write(f"Separação concluída: {output_dir}\n")
+        return EXIT_OK
 
     entries: list[str] = list(args.entradas)
     if not entries:
