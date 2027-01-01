@@ -1,4 +1,4 @@
-"""Testes locais e sem rede da ferramenta pdf-to-markdown.
+"""Testes locais e sem rede da ferramenta Scriptorium.
 
 Todos os PDFs usados como entrada são sintéticos, gerados em diretórios
 temporários com PyMuPDF. Nenhum livro/PDF externo é usado como fixture.
@@ -22,7 +22,7 @@ if str(TOOL_DIR) not in sys.path:
 
 os.environ.setdefault("PYMUPDF_SUGGEST_LAYOUT_ANALYZER", "0")
 
-import pdf_to_markdown as mod  # noqa: E402
+import scriptorium as mod  # noqa: E402
 import pymupdf  # noqa: E402
 
 UNAVAILABLE_OCR = mod.OcrSetup(
@@ -841,7 +841,7 @@ class DialogAndCliTests(TempDirTestCase):
         message = err2.getvalue()
         self.assertIn("diálogo gráfico indisponível", message)
         self.assertIn("linha de comando", message)
-        self.assertIn("pdf_to_markdown.py livro.pdf", message)
+        self.assertIn("scriptorium.py livro.pdf", message)
 
     def test_help_version_and_invalid_args(self) -> None:
         script = Path(mod.__file__).resolve()

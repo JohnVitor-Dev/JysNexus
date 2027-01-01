@@ -1502,12 +1502,12 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         epilog=(
             "Exemplos:\n"
-            f"  python pdf_to_markdown.py livro.pdf\n"
-            f"  python pdf_to_markdown.py \"Meu Livro.pdf\" outro.pdf\n"
-            f"  python pdf_to_markdown.py --recursivo pasta_de_livros\n"
-            f"  python pdf_to_markdown.py --sobrescrever livro.pdf\n"
-            f"  python pdf_to_markdown.py --sem-ocr livro.pdf\n\n"
-            f"  python pdf_to_markdown.py --separar livro.md\n\n"
+            f"  python scriptorium.py livro.pdf\n"
+            f"  python scriptorium.py \"Meu Livro.pdf\" outro.pdf\n"
+            f"  python scriptorium.py --recursivo pasta_de_livros\n"
+            f"  python scriptorium.py --sobrescrever livro.pdf\n"
+            f"  python scriptorium.py --sem-ocr livro.pdf\n\n"
+            f"  python scriptorium.py --separar livro.md\n\n"
             "Saída por PDF:\n"
             "  <pasta>/<nome>.md e, quando houver imagens, <pasta>/<nome>_images/\n"
             "  com referências relativas no Markdown.\n\n"
@@ -1726,7 +1726,7 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None, err: TextI
             stderr.write(
                 f"erro: diálogo gráfico indisponível ({exc}).\n"
                 "Informe os PDFs ou diretórios pela linha de comando. Exemplo:\n"
-                "  python pdf_to_markdown.py livro.pdf\n"
+                "  python scriptorium.py livro.pdf\n"
                 "Use --help para ver todas as opções.\n"
             )
             return EXIT_USAGE

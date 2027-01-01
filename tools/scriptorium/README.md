@@ -4,16 +4,16 @@ Converte PDFs em Markdown, exporta imagens e separa o resultado em capítulos; o
 
 ```bash
 python -m pip install -r tools/scriptorium/requirements.txt
-python tools/scriptorium/pdf_to_markdown.py
+python tools/scriptorium/scriptorium.py
 ```
 
 Sem argumentos, abre um seletor de arquivos. Também aceita PDFs e pastas:
 
 ```bash
-python tools/scriptorium/pdf_to_markdown.py livro.pdf outra-pasta/
-python tools/scriptorium/pdf_to_markdown.py --recursivo --sobrescrever livro.pdf
-python tools/scriptorium/pdf_to_markdown.py --separar livro.md
-python tools/scriptorium/pdf_to_markdown.py --help
+python tools/scriptorium/scriptorium.py livro.pdf outra-pasta/
+python tools/scriptorium/scriptorium.py --recursivo --sobrescrever livro.pdf
+python tools/scriptorium/scriptorium.py --separar livro.md
+python tools/scriptorium/scriptorium.py --help
 ```
 
 Para cada PDF, cria `nome.md` e, se houver imagens, `nome_images/` com links relativos. Não substitui saídas existentes sem `--sobrescrever`; erros em um arquivo não interrompem o lote.

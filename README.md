@@ -33,7 +33,7 @@ DESIGN.md             Identidade visual e tokens da interface
 | Pasta | Tipo | Descrição |
 | --- | --- | --- |
 | `tools/design-ux-global` | `skill` | Skill global de auditoria, criação e redesenho de UI/UX. |
-| `tools/pdf-to-markdown` | `cli` | Conversor offline de PDF para Markdown em Python. |
+| `tools/scriptorium` | `cli` | Scriptorium: conversor offline de PDF para Markdown e separador por capítulos em Python. |
 | `tools/exemplo-app` | `app` | Exemplo de ferramenta com tela HTML. |
 | `tools/exemplo-cli` | `cli` | Exemplo de CLI em Python. |
 | `tools/exemplo-mcp` | `mcp` | Exemplo de servidor MCP stdio em Python. |
