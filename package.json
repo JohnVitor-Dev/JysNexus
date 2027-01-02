@@ -1,6 +1,6 @@
 {
   "name": "jysnexus",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "JysNexus — sistema modular de ferramentas para humanos e agentes de IA",
   "workspaces": [

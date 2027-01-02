@@ -1154,7 +1154,7 @@ const mockApi: typeof realApi = {
     if (!tools.some((tool) => tool.id === toolId)) throw new Error('Ferramenta não encontrada.');
   },
   async getAppVersion(): Promise<string> {
-    return '0.2.0';
+    return '0.3.0';
   },
   async checkForUpdate(): Promise<UpdateInfo | null> {
     return null;

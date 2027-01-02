@@ -327,6 +327,8 @@ fn contrato_json_v0_2_0_usa_camel_case_do_api_ts() {
             },
             installed: true,
             installed_dir: Some("/data/installed-tools/skills/diakosmo".into()),
+            installed_version: Some("1.0.0".into()),
+            update_available: false,
         }],
         error: None,
     };

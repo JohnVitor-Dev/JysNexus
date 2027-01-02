@@ -482,7 +482,7 @@ describe('interface do JysNexus (v2 — Catálogo)', () => {
 
     await userEvent.click(screen.getByRole('button', { name: /Preferências/ }));
     const dialog = await screen.findByRole('dialog', { name: 'Preferências' });
-    expect(await within(dialog).findByText('JysNexus v0.2.0')).toBeInTheDocument();
+    expect(await within(dialog).findByText('JysNexus v0.3.0')).toBeInTheDocument();
 
     await userEvent.click(within(dialog).getByRole('button', { name: /Verificar atualizações/ }));
     expect(await within(dialog).findByText('Você já está na versão mais recente.')).toBeInTheDocument();
