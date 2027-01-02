@@ -135,6 +135,7 @@ struct Inner {
 struct ActiveState {
     runs: HashMap<String, ActiveRun>,
     by_tool: HashMap<String, String>,
+    finalizing: HashMap<String, watch::Receiver<Option<RunRecord>>>,
 }
 
 struct ActiveRun {
@@ -231,10 +232,14 @@ impl RunManager {
     pub async fn stop(&self, run_id: &str) -> Result<RunRecord> {
         let active_info = {
             let mut guard = self.inner.active.lock().unwrap_or_else(|e| e.into_inner());
-            guard
-                .runs
-                .get_mut(run_id)
-                .map(|active| (active.stop_tx.take(), active.final_rx.clone()))
+            if let Some(active) = guard.runs.get_mut(run_id) {
+                Some((active.stop_tx.take(), active.final_rx.clone()))
+            } else {
+                guard
+                    .finalizing
+                    .get(run_id)
+                    .map(|final_rx| (None, final_rx.clone()))
+            }
         };
         if let Some((stop_tx, mut final_rx)) = active_info {
             if let Some(tx) = stop_tx {
@@ -245,16 +250,7 @@ impl RunManager {
                     return Ok(record);
                 }
             }
-            let mut guard = self.inner.active.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(active) = guard.runs.remove(run_id) {
-                if guard
-                    .by_tool
-                    .get(&active.tool_id)
-                    .is_some_and(|id| id == run_id)
-                {
-                    guard.by_tool.remove(&active.tool_id);
-                }
-            }
+            release_active(&self.inner, run_id);
         }
 
         let store = self.inner.store.clone();
@@ -291,15 +287,18 @@ impl RunManager {
         loop {
             let waits: Vec<(String, watch::Receiver<Option<RunRecord>>)> = {
                 let mut guard = self.inner.active.lock().unwrap_or_else(|e| e.into_inner());
-                if guard.runs.is_empty() {
+                if guard.runs.is_empty() && guard.finalizing.is_empty() {
                     break;
                 }
-                let mut waits = Vec::with_capacity(guard.runs.len());
+                let mut waits = Vec::with_capacity(guard.runs.len() + guard.finalizing.len());
                 for (run_id, active) in guard.runs.iter_mut() {
                     if let Some(tx) = active.stop_tx.take() {
                         let _ = tx.send(());
                     }
                     waits.push((run_id.clone(), active.final_rx.clone()));
+                }
+                for (run_id, final_rx) in guard.finalizing.iter() {
+                    waits.push((run_id.clone(), final_rx.clone()));
                 }
                 waits
             };
@@ -323,6 +322,26 @@ fn release_active(inner: &Inner, run_id: &str) {
             guard.by_tool.remove(&active.tool_id);
         }
     }
+    guard.finalizing.remove(run_id);
+}
+
+fn begin_finalize(inner: &Inner, run_id: &str) {
+    let mut guard = inner.active.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(active) = guard.runs.remove(run_id) {
+        if guard
+            .by_tool
+            .get(&active.tool_id)
+            .is_some_and(|id| id == run_id)
+        {
+            guard.by_tool.remove(&active.tool_id);
+        }
+        guard.finalizing.insert(run_id.to_string(), active.final_rx);
+    }
+}
+
+fn finish_finalize(inner: &Inner, run_id: &str) {
+    let mut guard = inner.active.lock().unwrap_or_else(|e| e.into_inner());
+    guard.finalizing.remove(run_id);
 }
 
 fn join_error(err: tokio::task::JoinError) -> CoreError {
@@ -588,6 +607,10 @@ async fn finalize_run(
     run.exit_code = exit_code;
     run.ended_at = Some(crate::state::now_timestamp());
 
+    // Libera o slot da ferramenta antes de atualizar o SQLite e emitir `RunStatus`
+    // para que reinícios imediatos após observar estado terminal não recebam `AlreadyRunning`.
+    begin_finalize(inner, &run.id);
+
     let store = inner.store.clone();
     let record = run.clone();
     match tokio::task::spawn_blocking(move || store.update_run(&record)).await {
@@ -596,7 +619,7 @@ async fn finalize_run(
         Err(err) => eprintln!("[jysnexus] tarefa de finalização da execução falhou: {err}"),
     }
     let _ = inner.events.send(CoreEvent::RunStatus { run: run.clone() });
-    release_active(inner, &run.id);
+    finish_finalize(inner, &run.id);
     let _ = final_tx.send(Some(run));
 }
 

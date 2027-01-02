@@ -571,3 +571,64 @@ async fn args_override_preserva_executavel_e_cwd_e_valida_limites() {
         .unwrap_err();
     assert_eq!(err.code(), "invalid_args");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reinicio_imediato_apos_estado_terminal_no_sqlite_sem_already_running() {
+    let (tools, _data, store, manager, _events) = setup();
+    let tool = python_script_tool(tools.path(), "fast-sqlite", "pass");
+
+    for iteration in 0..20 {
+        let started = manager
+            .start_action(&tool, req("fast-sqlite", ActionKind::Run))
+            .await
+            .unwrap_or_else(|err| {
+                panic!("iteração {iteration} falhou ao reiniciar após estado terminal: {err:?}")
+            });
+        let finished = wait_terminal(&store, &started.id).await;
+        assert_eq!(finished.status, RunStatus::Exited);
+        assert!(
+            !manager.is_running("fast-sqlite"),
+            "is_running continuou true após estado terminal na iteração {iteration}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reinicio_imediato_apos_evento_run_status_terminal_sem_already_running() {
+    let (tools, _data, _store, manager, events) = setup();
+    let tool = python_script_tool(tools.path(), "fast-event", "pass");
+    let mut rx = events.subscribe();
+
+    for iteration in 0..20 {
+        let started = manager
+            .start_action(&tool, req("fast-event", ActionKind::Run))
+            .await
+            .unwrap_or_else(|err| {
+                panic!("iteração {iteration} falhou ao reiniciar após RunStatus terminal: {err:?}")
+            });
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut saw_terminal = false;
+        while Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(500), rx.recv()).await {
+                Ok(Ok(CoreEvent::RunStatus { run }))
+                    if run.id == started.id && run.status.is_terminal() =>
+                {
+                    assert_eq!(run.status, RunStatus::Exited);
+                    saw_terminal = true;
+                    break;
+                }
+                Ok(Ok(_)) | Ok(Err(broadcast::error::RecvError::Lagged(_))) | Err(_) => continue,
+                Ok(Err(broadcast::error::RecvError::Closed)) => break,
+            }
+        }
+        assert!(
+            saw_terminal,
+            "timeout aguardando CoreEvent::RunStatus terminal na iteração {iteration}"
+        );
+        assert!(
+            !manager.is_running("fast-event"),
+            "is_running continuou true após RunStatus terminal na iteração {iteration}"
+        );
+    }
+}
