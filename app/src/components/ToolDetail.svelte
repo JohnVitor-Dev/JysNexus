@@ -14,6 +14,7 @@
     MoreHorizontal,
     Pencil,
     Play,
+    RotateCcw,
     Square,
     SquareTerminal,
     Star,
@@ -33,7 +34,15 @@
   import type { AppBindings } from '../lib/bindings';
   import { errorMessage } from '../lib/api';
   import { renderSafeMarkdown } from '../lib/markdown';
-  import { formatArgv, runStatusLabel, toolStatusLabels, toolTypeLabels } from '../lib/presentation';
+  import {
+    agentLabels,
+    agentValues,
+    formatArgv,
+    parseCommandInput,
+    runStatusLabel,
+    toolStatusLabels,
+    toolTypeLabels,
+  } from '../lib/presentation';
   import AddToolDialog from './AddToolDialog.svelte';
   import ModalFrame from './ModalFrame.svelte';
   import ToolLogsPanel from './ToolLogsPanel.svelte';
@@ -63,7 +72,14 @@
 
   type DetailTab = 'overview' | 'docs' | 'org' | 'logs';
   type ConfirmModal =
-    | { kind: 'run'; action: ActionKind; label: string; command: string[]; cwd: string }
+    | {
+        kind: 'run';
+        action: ActionKind;
+        label: string;
+        command: string[];
+        defaultArgsText: string;
+        cwd: string;
+      }
     | { kind: 'mcp-apply'; agent: AgentId; targetPath: string; entryKey: string; snippet: string }
     | { kind: 'mcp-remove'; agent: AgentId; targetPath: string; entryKey: string }
     | { kind: 'skill-install'; agent: AgentId; targetPath: string }
@@ -74,6 +90,7 @@
   let activeTab = $state<DetailTab>('overview');
   let favoriteBusy = $state(false);
   let shortcutBusy = $state('');
+  let copiedQuick = $state<'id' | 'dir' | null>(null);
   let editCardOpen = $state(false);
   let menuOpen = $state(false);
   let menuContainer = $state<HTMLDivElement | null>(null);
@@ -112,11 +129,13 @@
   let mcpHtml = $state('');
   let skillHtml = $state('');
 
-  // Execução e logs
+  // Execução, histórico e logs
   let run = $state<RunRecord | null>(null);
+  let runs = $state<RunRecord[]>([]);
   let logs = $state<LogEntry[]>([]);
   let runError = $state('');
   let runBusy = $state(false);
+  let runArgsText = $state('');
 
   // Integrações MCP e Skill
   let activationList = $state<ActivationStatus[]>([]);
@@ -168,23 +187,33 @@
       { id: 'overview' as const, label: 'Visão geral', available: true },
       { id: 'docs' as const, label: 'Documentação', available: true },
       { id: 'org' as const, label: 'Organização', available: true },
-      { id: 'logs' as const, label: 'Logs', available: hasExecutableAction || Boolean(run) },
+      { id: 'logs' as const, label: 'Logs', available: hasExecutableAction || Boolean(run) || runs.length > 0 },
     ].filter((tab) => tab.available),
   );
 
-  const agentName = (agent: AgentId): string => (agent === 'opencode' ? 'OpenCode' : 'GitHub Copilot');
-  const agents: AgentId[] = ['opencode', 'copilot'];
+  const agentName = (agent: AgentId): string => agentLabels[agent];
 
   function activationFor(agent: AgentId, kind: 'mcp' | 'skill'): ActivationStatus | undefined {
     return activationList.find((item) => item.agent === agent && item.kind === kind);
   }
 
   const mcpAgentRows = $derived(
-    agents.map((agent) => ({ agent, status: activationFor(agent, 'mcp') })),
+    agentValues.map((agent) => {
+      const status = activationFor(agent, 'mcp');
+      const unavailable = status?.available === false || (!status && (agent === 'claude' || agent === 'agents'));
+      return { agent, status, unavailable };
+    }),
   );
   const skillAgentRows = $derived(
-    agents.map((agent) => ({ agent, status: activationFor(agent, 'skill') })),
+    agentValues.map((agent) => ({ agent, status: activationFor(agent, 'skill') })),
   );
+
+  const resolvedRunPreview = $derived.by(() => {
+    if (confirmModal?.kind !== 'run') return '';
+    const program = confirmModal.command[0] ?? '';
+    const args = parseCommandInput(runArgsText);
+    return formatArgv([program, ...args]);
+  });
 
   onMount(() => {
     void loadDoc();
@@ -200,7 +229,12 @@
           }
         },
         onRunStatus: (next) => {
-          if (next.toolId === tool.id) run = next;
+          if (next.toolId !== tool.id) return;
+          if (!run || run.id === next.id) run = next;
+          const exists = runs.some((item) => item.id === next.id);
+          runs = exists
+            ? runs.map((item) => (item.id === next.id ? next : item))
+            : [next, ...runs].slice(0, 50);
         },
       })
       .then((stop) => {
@@ -269,18 +303,36 @@
   async function loadLatestRun(): Promise<void> {
     const seq = ++runSeq;
     try {
-      const latest = await bindings.api.getLatestRun(tool.id);
-      if (seq !== runSeq || !latest) return;
-      run = latest;
-      const persisted = await bindings.api.getRunLogs(latest.id);
+      const [latest, history] = await Promise.all([
+        bindings.api.getLatestRun(tool.id),
+        bindings.api.listToolRuns(tool.id, 50).catch((): RunRecord[] => []),
+      ]);
+      if (seq !== runSeq) return;
+      runs = history.length ? history : latest ? [latest] : [];
+      const activeRun = latest ?? history[0] ?? null;
+      if (!activeRun) return;
+      run = activeRun;
+      const persisted = await bindings.api.getRunLogs(activeRun.id);
       if (seq !== runSeq) return;
       logs = mergeLogs(
         persisted,
-        logs.filter((entry) => entry.runId === latest.id),
+        logs.filter((entry) => entry.runId === activeRun.id),
       ).slice(-5000);
     } catch (error) {
       if (seq !== runSeq) return;
       onToast(`Não foi possível carregar a última execução: ${errorMessage(error)}`, 'error');
+    }
+  }
+
+  async function selectHistoryRun(runId: string): Promise<void> {
+    const selected = runs.find((item) => item.id === runId);
+    if (!selected) return;
+    run = selected;
+    try {
+      const persisted = await bindings.api.getRunLogs(runId);
+      logs = persisted.slice(-5000);
+    } catch (error) {
+      onToast(`Não foi possível carregar os logs da execução: ${errorMessage(error)}`, 'error');
     }
   }
 
@@ -306,6 +358,20 @@
     return [...unique.values()].sort((left, right) => left.seq - right.seq);
   }
 
+  function openRunConfirm(action: ActionKind, label: string, command: string[], cwd: string): void {
+    const defaultArgsText = formatArgv(command.slice(1));
+    runArgsText = defaultArgsText;
+    runError = '';
+    confirmModal = {
+      kind: 'run',
+      action,
+      label,
+      command,
+      defaultArgsText,
+      cwd,
+    };
+  }
+
   async function triggerOpenAction(): Promise<void> {
     const open = tool.actions.open;
     if (!open) return;
@@ -319,33 +385,38 @@
         actionBusy = false;
       }
     } else if (open.command?.length) {
-      confirmModal = {
-        kind: 'run',
-        action: 'open',
-        label: open.label || 'Abrir',
-        command: open.command,
-        cwd: open.cwd || tool.dir,
-      };
+      openRunConfirm('open', open.label || 'Abrir', open.command, open.cwd || tool.dir);
     }
   }
 
   function requestRunAction(action: 'run' | 'install'): void {
     if (action === 'run' && tool.actions.run?.command?.length) {
-      confirmModal = {
-        kind: 'run',
-        action: 'run',
-        label: tool.actions.run.label || 'Rodar',
-        command: tool.actions.run.command,
-        cwd: tool.actions.run.cwd || tool.dir,
-      };
+      openRunConfirm(
+        'run',
+        tool.actions.run.label || 'Rodar',
+        tool.actions.run.command,
+        tool.actions.run.cwd || tool.dir,
+      );
     } else if (action === 'install' && tool.actions.install?.command?.length) {
-      confirmModal = {
-        kind: 'run',
-        action: 'install',
-        label: tool.actions.install.label || 'Instalar',
-        command: tool.actions.install.command,
-        cwd: tool.actions.install.cwd || tool.dir,
-      };
+      openRunConfirm(
+        'install',
+        tool.actions.install.label || 'Instalar',
+        tool.actions.install.command,
+        tool.actions.install.cwd || tool.dir,
+      );
+    }
+  }
+
+  async function copyQuick(kind: 'id' | 'dir', value: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(value);
+      copiedQuick = kind;
+      onToast(kind === 'id' ? 'ID copiado.' : 'Caminho da pasta copiado.', 'success');
+      setTimeout(() => {
+        if (copiedQuick === kind) copiedQuick = null;
+      }, 2000);
+    } catch {
+      onToast('Não foi possível copiar para a área de transferência.', 'error');
     }
   }
 
@@ -361,10 +432,39 @@
     }
   }
 
+  function defaultMcpPath(agent: AgentId): string {
+    switch (agent) {
+      case 'opencode':
+        return '.opencode/opencode.json';
+      case 'copilot':
+        return '.mcp.json';
+      case 'cursor':
+        return '.cursor/mcp.json';
+      case 'claude':
+      case 'agents':
+        return '';
+    }
+  }
+
+  function defaultSkillDir(agent: AgentId): string {
+    switch (agent) {
+      case 'opencode':
+        return '.opencode/skills';
+      case 'copilot':
+        return '.github/skills';
+      case 'cursor':
+        return '.cursor/skills';
+      case 'claude':
+        return '.claude/skills';
+      case 'agents':
+        return '.agents/skills';
+    }
+  }
+
   function requestMcpAction(agent: AgentId): void {
     const current = activationFor(agent, 'mcp');
-    const targetPath =
-      current?.targetPath || (agent === 'opencode' ? '.opencode/opencode.json' : '.mcp.json');
+    if (current?.available === false) return;
+    const targetPath = current?.targetPath || defaultMcpPath(agent);
     const entryKey = current?.entryKey || tool.actions.mcp?.serverName || tool.id;
     if (current?.state === 'active') {
       confirmModal = { kind: 'mcp-remove', agent, targetPath, entryKey };
@@ -381,9 +481,7 @@
 
   function requestSkillInstall(agent: AgentId): void {
     const current = activationFor(agent, 'skill');
-    const targetPath =
-      current?.targetPath ||
-      (agent === 'opencode' ? `.opencode/skills/${tool.id}` : `.github/skills/${tool.id}`);
+    const targetPath = current?.targetPath || `${defaultSkillDir(agent)}/${tool.id}`;
     if (current?.state === 'active') {
       confirmModal = { kind: 'skill-remove', agent, targetPath };
     } else {
@@ -394,12 +492,9 @@
   async function requestSkillCopy(preset?: AgentId): Promise<void> {
     let targetDir: string | null = null;
     let label = '';
-    if (preset === 'opencode') {
-      targetDir = '.opencode/skills';
-      label = 'OpenCode (.opencode/skills)';
-    } else if (preset === 'copilot') {
-      targetDir = '.github/skills';
-      label = 'GitHub Copilot (.github/skills)';
+    if (preset) {
+      targetDir = defaultSkillDir(preset);
+      label = `${agentName(preset)} (${targetDir})`;
     } else {
       try {
         targetDir = await bindings.api.pickFolder();
@@ -421,8 +516,13 @@
     try {
       if (modal.kind === 'run') {
         runBusy = true;
-        const started = await bindings.api.runToolAction({ toolId: tool.id, action: modal.action });
+        const editedArgs = runArgsText.trim() !== modal.defaultArgsText.trim();
+        const request = editedArgs
+          ? { toolId: tool.id, action: modal.action, argsOverride: parseCommandInput(runArgsText) }
+          : { toolId: tool.id, action: modal.action };
+        const started = await bindings.api.runToolAction(request);
         run = started;
+        runs = [started, ...runs.filter((item) => item.id !== started.id)].slice(0, 50);
         logs = mergeLogs(
           await bindings.api.getRunLogs(started.id),
           logs.filter((entry) => entry.runId === started.id),
@@ -558,7 +658,7 @@
 
   function selectTab(tab: DetailTab): void {
     activeTab = tab;
-    if (tab === 'logs' && !run && hasExecutableAction) void loadLatestRun();
+    if (tab === 'logs' && hasExecutableAction) void loadLatestRun();
   }
 
   function navigateTabs(event: KeyboardEvent): void {
@@ -615,7 +715,21 @@
       <div class="tool-heading">
         <span class="tool-mark" aria-hidden="true">{tool.name.slice(0, 1).toLocaleUpperCase()}</span>
         <div class="tool-heading-copy">
-          <p class="tool-id">{tool.id}</p>
+          <div class="tool-id-row">
+            <p class="tool-id">{tool.id}</p>
+            <button
+              class="copy-chip"
+              type="button"
+              aria-label="Copiar ID"
+              onclick={() => void copyQuick('id', tool.id)}
+            >
+              {#if copiedQuick === 'id'}
+                <Check size={11} aria-hidden="true" /> ID copiado
+              {:else}
+                <Copy size={11} aria-hidden="true" /> Copiar ID
+              {/if}
+            </button>
+          </div>
           <h2>{tool.name} {#if tool.version}<span>v{tool.version}</span>{/if}</h2>
           <div class="badges" aria-label="Tipo e status">
             <span class="badge type-badge">{toolTypeLabels[tool.type]}</span>
@@ -627,6 +741,18 @@
           <div class="tool-env">
             <p class="tool-path" title="Pasta da ferramenta">
               <code>{tool.dir}</code>
+              <button
+                class="copy-chip"
+                type="button"
+                aria-label="Copiar caminho da pasta"
+                onclick={() => void copyQuick('dir', tool.dir)}
+              >
+                {#if copiedQuick === 'dir'}
+                  <Check size={11} aria-hidden="true" /> Pasta copiada
+                {:else}
+                  <Copy size={11} aria-hidden="true" /> Copiar pasta
+                {/if}
+              </button>
             </p>
             <div class="env-shortcuts" role="group" aria-label="Atalhos da pasta">
               <button class="env-action" type="button" disabled={shortcutBusy === 'folder'} onclick={() => void runShortcut('folder')}>
@@ -865,26 +991,32 @@
                 <pre><code>{mcpSnippet}</code></pre>
               </div>
               <div class="agent-actions">
-                {#each mcpAgentRows as { agent, status } (agent)}
+                {#each mcpAgentRows as { agent, status, unavailable } (agent)}
                   <div class="agent-row" data-state={status?.state ?? 'inactive'}>
                     <div>
                       <strong>{agentName(agent)}</strong>
-                      <span class="state-pill" data-state={status?.state ?? 'inactive'}>
-                        <i></i>{activationLabel(status?.state)}
-                      </span>
+                      {#if unavailable}
+                        <span class="state-pill"><i></i>Indisponível</span>
+                      {:else}
+                        <span class="state-pill" data-state={status?.state ?? 'inactive'}>
+                          <i></i>{activationLabel(status?.state)}
+                        </span>
+                      {/if}
                       {#if status?.targetPath}<p class="agent-path">{status.targetPath}</p>{/if}
                       {#if status?.message}<p class="agent-message">{status.message}</p>{/if}
                     </div>
-                    <button
-                      class="button secondary"
-                      type="button"
-                      disabled={actionBusy || status?.state === 'conflict' || status?.state === 'modified'}
-                      onclick={() => requestMcpAction(agent)}
-                    >
-                      {status?.state === 'active'
-                        ? `Remover do ${agentName(agent)}`
-                        : `Aplicar no ${agentName(agent)}`}
-                    </button>
+                    {#if !unavailable}
+                      <button
+                        class="button secondary"
+                        type="button"
+                        disabled={actionBusy || status?.state === 'conflict' || status?.state === 'modified'}
+                        onclick={() => requestMcpAction(agent)}
+                      >
+                        {status?.state === 'active'
+                          ? `Remover do ${agentName(agent)}`
+                          : `Aplicar no ${agentName(agent)}`}
+                      </button>
+                    {/if}
                   </div>
                 {/each}
               </div>
@@ -987,6 +1119,7 @@
     {:else if activeTab === 'logs'}
       <ToolLogsPanel
         {run}
+        {runs}
         {logs}
         {runError}
         {runBusy}
@@ -994,6 +1127,8 @@
         runLabel={tool.actions.run?.label || 'Rodar'}
         onRun={() => requestRunAction('run')}
         onStop={stopRun}
+        onSelectRun={selectHistoryRun}
+        {onToast}
       />
     {/if}
   </section>
@@ -1016,51 +1151,74 @@
 {#if confirmModal}
   <ModalFrame title={confirmTitle(confirmModal)} closeDisabled={actionBusy} onClose={cancelConfirm}>
     <div class="confirm-content">
-        {#if confirmModal.kind === 'run'}
-          <p class="confirm-lead">Confirme o comando e o diretório de trabalho antes de executar:</p>
-          <div class="confirm-info"><span>Comando</span><code>{formatArgv(confirmModal.command)}</code></div>
-          <div class="confirm-info"><span>Diretório</span><code>{confirmModal.cwd}</code></div>
-          <p class="confirm-note">O comando será executado diretamente, sem uso de shell.</p>
-        {:else if confirmModal.kind === 'mcp-apply'}
-          <p class="confirm-lead">Esta ação vai adicionar a entrada MCP com merge seguro, preservando chaves e comentários existentes.</p>
-          <div class="confirm-info"><span>Arquivo alvo</span><code>{confirmModal.targetPath}</code></div>
-          <div class="confirm-info"><span>Chave</span><code>{confirmModal.entryKey}</code></div>
-          {#if confirmModal.snippet}
-            <pre class="confirm-pre"><code>{confirmModal.snippet}</code></pre>
-          {/if}
-        {:else if confirmModal.kind === 'mcp-remove'}
-          <p class="confirm-lead">Remover a entrada MCP criada pelo JysNexus?</p>
-          <div class="confirm-info"><span>Arquivo alvo</span><code>{confirmModal.targetPath}</code></div>
-          <div class="confirm-info"><span>Chave</span><code>{confirmModal.entryKey}</code></div>
-        {:else if confirmModal.kind === 'skill-install'}
-          <p class="confirm-lead">Criar link da pasta desta skill para o {agentName(confirmModal.agent)}?</p>
-          <div class="confirm-info"><span>Destino</span><code>{confirmModal.targetPath}</code></div>
-          <p class="confirm-note">Se já existir uma entrada no destino, nada será sobrescrito.</p>
-        {:else if confirmModal.kind === 'skill-remove'}
-          <p class="confirm-lead">Remover o link da skill criado pelo JysNexus?</p>
-          <div class="confirm-info"><span>Destino</span><code>{confirmModal.targetPath}</code></div>
-        {:else if confirmModal.kind === 'skill-copy'}
-          <p class="confirm-lead">Copiar os arquivos desta skill para o destino abaixo?</p>
-          <div class="confirm-info"><span>Pasta de destino</span><code>{confirmModal.targetDir}</code></div>
-          <p class="confirm-note">Se a pasta da skill já existir no destino, nada será sobrescrito.</p>
-        {:else if confirmModal.kind === 'remove-tool'}
-          <p class="confirm-lead">Remover <strong>{tool.name}</strong> do catálogo do JysNexus?</p>
-          <p class="confirm-note">Esta ação remove apenas o registro no catálogo. A pasta <code>{tool.dir}</code> no disco não será apagada.</p>
+      {#if confirmModal.kind === 'run'}
+        <p class="confirm-lead">Confirme o comando e o diretório de trabalho antes de executar:</p>
+        <div class="confirm-info"><span>Executável</span><code>{confirmModal.command[0]}</code></div>
+        <div class="args-editor">
+          <div class="args-editor-head">
+            <label for="confirm-args-input">Argumentos (opcional)</label>
+            {#if runArgsText.trim() !== confirmModal.defaultArgsText.trim()}
+              <button
+                type="button"
+                class="restore-btn"
+                disabled={actionBusy}
+                onclick={() => (runArgsText = confirmModal?.kind === 'run' ? confirmModal.defaultArgsText : '')}
+              >
+                <RotateCcw size={12} aria-hidden="true" /> Restaurar padrão
+              </button>
+            {/if}
+          </div>
+          <input
+            id="confirm-args-input"
+            type="text"
+            bind:value={runArgsText}
+            aria-label="Argumentos do comando"
+            placeholder="Sem argumentos adicionais"
+          />
+        </div>
+        <div class="confirm-info"><span>Comando</span><code>{resolvedRunPreview}</code></div>
+        <div class="confirm-info"><span>Diretório</span><code>{confirmModal.cwd}</code></div>
+        <p class="confirm-note">O comando será executado diretamente, sem uso de shell.</p>
+      {:else if confirmModal.kind === 'mcp-apply'}
+        <p class="confirm-lead">Esta ação vai adicionar a entrada MCP com merge seguro, preservando chaves e comentários existentes.</p>
+        <div class="confirm-info"><span>Arquivo alvo</span><code>{confirmModal.targetPath}</code></div>
+        <div class="confirm-info"><span>Chave</span><code>{confirmModal.entryKey}</code></div>
+        {#if confirmModal.snippet}
+          <pre class="confirm-pre"><code>{confirmModal.snippet}</code></pre>
         {/if}
+      {:else if confirmModal.kind === 'mcp-remove'}
+        <p class="confirm-lead">Remover a entrada MCP criada pelo JysNexus?</p>
+        <div class="confirm-info"><span>Arquivo alvo</span><code>{confirmModal.targetPath}</code></div>
+        <div class="confirm-info"><span>Chave</span><code>{confirmModal.entryKey}</code></div>
+      {:else if confirmModal.kind === 'skill-install'}
+        <p class="confirm-lead">Criar link da pasta desta skill para o {agentName(confirmModal.agent)}?</p>
+        <div class="confirm-info"><span>Destino</span><code>{confirmModal.targetPath}</code></div>
+        <p class="confirm-note">Se já existir uma entrada no destino, nada será sobrescrito.</p>
+      {:else if confirmModal.kind === 'skill-remove'}
+        <p class="confirm-lead">Remover o link da skill criado pelo JysNexus?</p>
+        <div class="confirm-info"><span>Destino</span><code>{confirmModal.targetPath}</code></div>
+      {:else if confirmModal.kind === 'skill-copy'}
+        <p class="confirm-lead">Copiar os arquivos desta skill para o destino abaixo?</p>
+        <div class="confirm-info"><span>Pasta de destino</span><code>{confirmModal.targetDir}</code></div>
+        <p class="confirm-note">Se a pasta da skill já existir no destino, nada será sobrescrito.</p>
+      {:else if confirmModal.kind === 'remove-tool'}
+        <p class="confirm-lead">Remover <strong>{tool.name}</strong> do catálogo do JysNexus?</p>
+        <p class="confirm-note">Esta ação remove apenas o registro no catálogo. A pasta <code>{tool.dir}</code> no disco não será apagada.</p>
+      {/if}
 
-        {#if runError}<p class="run-error" role="alert">{runError}</p>{/if}
+      {#if runError}<p class="run-error" role="alert">{runError}</p>{/if}
 
-        <footer class="form-actions">
-          <button type="button" class="button secondary" onclick={cancelConfirm} disabled={actionBusy}>Cancelar</button>
-          <button
-            type="button"
-            class={confirmModal.kind === 'remove-tool' ? 'button danger' : 'button primary'}
-            onclick={executeConfirmed}
-            disabled={actionBusy}
-          >
-            {#if actionBusy}Aguarde…{:else if confirmModal.kind === 'remove-tool'}Confirmar remoção{:else}Confirmar{/if}
-          </button>
-        </footer>
+      <footer class="form-actions">
+        <button type="button" class="button secondary" onclick={cancelConfirm} disabled={actionBusy}>Cancelar</button>
+        <button
+          type="button"
+          class={confirmModal.kind === 'remove-tool' ? 'button danger' : 'button primary'}
+          onclick={executeConfirmed}
+          disabled={actionBusy}
+        >
+          {#if actionBusy}Aguarde…{:else if confirmModal.kind === 'remove-tool'}Confirmar remoção{:else}Confirmar{/if}
+        </button>
+      </footer>
     </div>
   </ModalFrame>
 {/if}
@@ -1075,7 +1233,10 @@
   .tool-heading { display: flex; align-items: flex-start; gap: 16px; min-width: 0; flex: 1; }
   .tool-heading-copy { min-width: 0; flex: 1; }
   .tool-mark { display: grid; place-items: center; width: 54px; height: 54px; flex: 0 0 auto; border: 1px solid rgba(167,139,250,.18); border-radius: 14px; background: linear-gradient(145deg, rgba(139,92,246,.2), rgba(96,165,250,.08)); color: var(--color-accent-hover); font-size: 22px; font-weight: 700; }
+  .tool-id-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .tool-id { color: var(--color-text-muted); font: 11px var(--font-mono); letter-spacing: .01em; }
+  .copy-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border: 1px solid var(--color-border); border-radius: var(--radius-full); background: var(--color-bg-elevated); color: var(--color-text-muted); font-size: 11px; }
+  .copy-chip:hover { border-color: var(--color-border-strong); color: var(--color-text); }
   h2 { margin-top: 3px; font-size: clamp(22px, 3vw, 27px); letter-spacing: -.035em; }
   h2 > span { color: var(--color-text-muted); font-size: 12px; font-weight: 400; margin-left: 6px; }
   .badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
@@ -1137,11 +1298,12 @@
   .agent-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 15px; border-radius: 10px; background: var(--color-bg-elevated); }
   .agent-row strong { margin-right: 8px; font-size: 13px; }
   .agent-path { margin-top: 4px; color: var(--color-text-muted); font: 11px var(--font-mono); overflow-wrap: anywhere; }
-  .agent-message { margin-top: 4px; color: var(--color-warning); font-size: 11px; }
+  .agent-message { margin-top: 4px; color: var(--color-text-muted); font-size: 11px; }
+  .agent-row[data-state='modified'] .agent-message { color: var(--color-warning); }
   .agent-row[data-state='conflict'] .agent-message, .agent-row[data-state='error'] .agent-message { color: var(--color-danger); }
   .agent-row-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
   .run-status, .state-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border: 1px solid var(--color-border); border-radius: var(--radius-full); color: var(--color-text-muted); font-size: 11px; white-space: nowrap; }
-  .run-status i, .state-pill i { width: 6px; height: 6px; border-radius: 50%; background: var(--color-text-faint); }
+  .run-status i, .state-pill i { width: 6px; height: 6px; border-radius: 50%; background: var(--color-text-muted); }
   [data-status='running'] i, [data-state='active'] i { background: var(--color-success); }
   [data-status='failed'] i, [data-state='error'] i, [data-state='conflict'] i { background: var(--color-danger); }
   [data-status='exited'] i { background: var(--color-info); }
@@ -1181,6 +1343,12 @@
   .confirm-info { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--color-border); color: var(--color-text-muted); font-size: 12px; }
   .confirm-info > span:first-child { color: var(--color-text-muted); }
   .confirm-info code { color: var(--color-text); font: 11px var(--font-mono); overflow-wrap: anywhere; }
+  .args-editor { display: grid; gap: 6px; padding: 10px 0; border-bottom: 1px solid var(--color-border); }
+  .args-editor-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .args-editor-head label { color: var(--color-text-muted); font-size: 12px; }
+  .args-editor input { width: 100%; min-height: 36px; padding: 6px 9px; border: 1px solid var(--color-border-strong); border-radius: 7px; background: var(--color-bg-elevated); color: var(--color-text); font: 11px var(--font-mono); }
+  .restore-btn { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-surface-2); color: var(--color-text-muted); font-size: 11px; }
+  .restore-btn:hover:not(:disabled) { border-color: var(--color-border-strong); color: var(--color-text); }
   .confirm-pre { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: #0b0d12; overflow: auto; font: 11px/1.5 var(--font-mono); color: var(--color-stdout); }
   .confirm-note { margin-top: 12px; color: var(--color-warning); font-size: 11px; line-height: 1.5; }
   .confirm-note code { font: 11px var(--font-mono); }

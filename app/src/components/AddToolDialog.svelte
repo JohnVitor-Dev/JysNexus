@@ -29,11 +29,13 @@
     editingTool = null,
     onClose,
     onSaved,
+    onOpenBatchImport,
   }: {
     bindings: AppBindings;
     editingTool?: Tool | null;
     onClose: () => void;
     onSaved: (tool: Tool) => void;
+    onOpenBatchImport?: () => void;
   } = $props();
 
   const isEditing = $derived(Boolean(editingTool));
@@ -376,9 +378,16 @@
 >
   <form class="form" onsubmit={submit}>
       {#if !isEditing}
-        <p class="form-intro">
-          Aponte qualquer pasta do computador para catalogar no JysNexus. O Nexus nunca exige nem cria arquivos dentro da pasta da ferramenta.
-        </p>
+        <div class="form-intro-row">
+          <p class="form-intro">
+            Aponte qualquer pasta do computador para catalogar no JysNexus. O Nexus nunca exige nem cria arquivos dentro da pasta da ferramenta.
+          </p>
+          {#if onOpenBatchImport}
+            <button class="batch-link" type="button" onclick={onOpenBatchImport} disabled={busy}>
+              Importar em lote…
+            </button>
+          {/if}
+        </div>
 
         <div class="folder-picker">
           <label class="field folder-field">
@@ -645,6 +654,10 @@
 
 <style>
   .form { padding: 19px 22px 22px; }
+  .form-intro-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 14px; margin-bottom: 16px; }
+  .form-intro-row .form-intro { margin-bottom: 0; flex: 1; min-width: 220px; }
+  .batch-link { padding: 0; border: 0; background: none; color: var(--color-accent-hover); font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .batch-link:hover:not(:disabled) { text-decoration: underline; }
   .form-intro { margin-bottom: 16px; color: var(--color-text-muted); font-size: 12px; line-height: 1.55; }
   .form-intro code, .checkbox-inline code { padding: 1px 4px; border-radius: 4px; background: var(--color-surface-2); font: 11px var(--font-mono); }
   .folder-picker { margin-bottom: 16px; padding: 12px 14px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }

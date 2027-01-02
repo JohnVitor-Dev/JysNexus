@@ -1,4 +1,13 @@
-import type { RunRecord, Tool, ToolIssue, ToolStatus, ToolType } from './api';
+import type {
+  ActivationState,
+  AgentId,
+  RunRecord,
+  Tool,
+  ToolIssue,
+  ToolSource,
+  ToolStatus,
+  ToolType,
+} from './api';
 
 export const toolTypeLabels: Record<ToolType, string> = {
   app: 'App',
@@ -15,8 +24,32 @@ export const toolStatusLabels: Record<ToolStatus, string> = {
   archived: 'Arquivada',
 };
 
+export const toolSourceLabels: Record<ToolSource, string> = {
+  workspace: 'Workspace',
+  watched: 'Pasta vigiada',
+  internal: 'Pasta da ferramenta',
+  external: 'Catálogo local',
+};
+
+export const agentLabels: Record<AgentId, string> = {
+  opencode: 'OpenCode',
+  copilot: 'GitHub Copilot',
+  cursor: 'Cursor',
+  claude: 'Claude Code',
+  agents: 'Agentes (.agents)',
+};
+
+export const activationStateLabels: Record<ActivationState, string> = {
+  active: 'Ativa',
+  inactive: 'Inativa',
+  modified: 'Modificada',
+  conflict: 'Conflito',
+  error: 'Erro',
+};
+
 export const toolTypeValues: ToolType[] = ['app', 'cli', 'mcp', 'skill', 'other'];
 export const toolStatusValues: ToolStatus[] = ['idea', 'development', 'ready', 'archived'];
+export const agentValues: AgentId[] = ['opencode', 'copilot', 'cursor', 'claude', 'agents'];
 
 export type CatalogView =
   | { kind: 'all' }
@@ -52,6 +85,22 @@ export function runStatusLabel(status: RunRecord['status'] | undefined): string 
     interrupted: 'Interrompida',
   };
   return status ? labels[status] : 'Nenhuma execução ainda';
+}
+
+export function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  return parsed.toLocaleString('pt-BR', {
+    dateStyle: 'short',
+    timeStyle: 'short',
+  });
+}
+
+export function formatRunSummary(run: RunRecord): string {
+  const status = runStatusLabel(run.status);
+  const exit = run.exitCode !== null ? ` (código ${run.exitCode})` : '';
+  return `${formatDateTime(run.startedAt)} · ${run.action} · ${status}${exit}`;
 }
 
 export function searchableToolText(tool: Tool): string {

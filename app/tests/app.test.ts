@@ -482,9 +482,299 @@ describe('interface do JysNexus (v2 — Catálogo)', () => {
 
     await userEvent.click(screen.getByRole('button', { name: /Preferências/ }));
     const dialog = await screen.findByRole('dialog', { name: 'Preferências' });
-    expect(await within(dialog).findByText('JysNexus v0.1.0')).toBeInTheDocument();
+    expect(await within(dialog).findByText('JysNexus v0.2.0')).toBeInTheDocument();
 
     await userEvent.click(within(dialog).getByRole('button', { name: /Verificar atualizações/ }));
     expect(await within(dialog).findByText('Você já está na versão mais recente.')).toBeInTheDocument();
+  });
+
+  it('navega pelo Catálogo Oficial, filtra por categoria e instala localmente com confirmação', async () => {
+    const installOfficialTool = vi.fn(mockApi.installOfficialTool);
+    const pickFolder = vi.fn(async () => 'D:/MinhasFerramentas');
+    const bindings = createBindings({ installOfficialTool, pickFolder });
+    render(App, { props: { bindings } });
+    await screen.findByRole('heading', { name: 'Todas as ferramentas' });
+
+    await userEvent.click(screen.getByRole('button', { name: 'Catálogo Oficial' }));
+    expect(await screen.findByRole('heading', { name: 'Catálogo Oficial' })).toBeInTheDocument();
+    expect(screen.getByText('Scriptorium')).toBeInTheDocument();
+    expect(screen.getByText('Diakosmo')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Ferramentas CLI' }));
+    expect(screen.getByText('Scriptorium')).toBeInTheDocument();
+    expect(screen.queryByText('Diakosmo')).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Todas' }));
+    await userEvent.type(screen.getByPlaceholderText('Buscar no catálogo oficial…'), 'diakosmo');
+    expect(screen.getByText('Diakosmo')).toBeInTheDocument();
+    expect(screen.queryByText('Scriptorium')).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /Instalar localmente/ }));
+    const modal = await screen.findByRole('dialog', { name: 'Instalar Diakosmo' });
+    await userEvent.click(within(modal).getByRole('button', { name: /Escolher pasta/ }));
+    expect(within(modal).getByText('D:/MinhasFerramentas/diakosmo')).toBeInTheDocument();
+
+    await userEvent.click(within(modal).getByRole('button', { name: /Confirmar instalação/ }));
+    await waitFor(() =>
+      expect(installOfficialTool).toHaveBeenCalledWith({
+        toolId: 'diakosmo',
+        targetParentDir: 'D:/MinhasFerramentas',
+      }),
+    );
+
+    expect(await screen.findByText('Instalada')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /Abrir no catálogo/ }));
+    expect(await screen.findByRole('heading', { name: /Diakosmo/ })).toBeInTheDocument();
+  });
+
+  it('exibe a visão global Onde está ativo com filtros de agente/estado, bloqueio de MCP indisponível e ações', async () => {
+    await mockApi.applyMcpConfig('exemplo-mcp', 'cursor');
+    render(App);
+    await screen.findByRole('heading', { name: 'Todas as ferramentas' });
+
+    await userEvent.click(screen.getByRole('button', { name: 'Onde está ativo' }));
+    expect(await screen.findByRole('heading', { name: 'Onde está ativo' })).toBeInTheDocument();
+    expect(await screen.findByText('Exemplo MCP')).toBeInTheDocument();
+
+    // Filtrar por Claude Code mostra que MCP é indisponível com explicação
+    const agentGroup = screen.getByRole('group', { name: 'Filtrar por agente' });
+    await userEvent.click(within(agentGroup).getByRole('button', { name: 'Claude Code' }));
+    expect(
+      await screen.findByText(/Claude Code compartilha \.mcp\.json com GitHub Copilot/i),
+    ).toBeInTheDocument();
+
+    // Filtrar por estado Ativas mostra Cursor ativo
+    await userEvent.click(within(agentGroup).getByRole('button', { name: 'Todos' }));
+    const stateGroup = screen.getByRole('group', { name: 'Filtrar por estado' });
+    await userEvent.click(within(stateGroup).getByRole('button', { name: 'Ativas' }));
+    expect(screen.getByText('.cursor/mcp.json')).toBeInTheDocument();
+
+    // Remover diretamente com confirmação
+    await userEvent.click(screen.getByRole('button', { name: /^Remover$/ }));
+    const confirm = await screen.findByRole('dialog', { name: 'Remover MCP do Cursor' });
+    await userEvent.click(within(confirm).getByRole('button', { name: 'Confirmar' }));
+    await waitFor(() =>
+      expect(screen.getByText('Nenhuma integração correspondente')).toBeInTheDocument(),
+    );
+  });
+
+  it('permite editar argumentos na confirmação, restaurar padrão, alternar histórico e copiar logs', async () => {
+    const runToolAction = vi.fn(mockApi.runToolAction);
+    const writeText = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    const bindings = createBindings({ runToolAction });
+    await openTool('Exemplo CLI', bindings);
+
+    await userEvent.click(screen.getAllByRole('button', { name: /Rodar saudação/ })[0]);
+    const confirm = await screen.findByRole('dialog', { name: /Confirmar execução/ });
+    const argsInput = within(confirm).getByLabelText('Argumentos do comando');
+    expect(argsInput).toHaveValue('main.py --nome mundo');
+
+    await userEvent.clear(argsInput);
+    await userEvent.type(argsInput, '--help');
+    expect(within(confirm).getByText('python --help')).toBeInTheDocument();
+
+    await userEvent.click(within(confirm).getByRole('button', { name: /Restaurar padrão/ }));
+    expect(argsInput).toHaveValue('main.py --nome mundo');
+
+    await userEvent.clear(argsInput);
+    await userEvent.type(argsInput, '--version');
+    await userEvent.click(within(confirm).getByRole('button', { name: 'Confirmar' }));
+
+    await waitFor(() =>
+      expect(runToolAction).toHaveBeenCalledWith({
+        toolId: 'exemplo-cli',
+        action: 'run',
+        argsOverride: ['--version'],
+      }),
+    );
+
+    expect(await screen.findByText(/\(python --version\)/)).toBeInTheDocument();
+
+    // Segunda execução para validar histórico e cópia de logs
+    await userEvent.click(screen.getAllByRole('button', { name: /Rodar saudação/ })[0]);
+    const secondConfirm = await screen.findByRole('dialog', { name: /Confirmar execução/ });
+    await userEvent.click(within(secondConfirm).getByRole('button', { name: 'Confirmar' }));
+    expect(await screen.findByText(/\(python main\.py --nome mundo\)/)).toBeInTheDocument();
+
+    const historySelect = screen.getByLabelText('Histórico de execuções') as HTMLSelectElement;
+    expect(historySelect.options).toHaveLength(2);
+    await userEvent.selectOptions(historySelect, historySelect.options[1].value);
+    expect(await screen.findByText(/\(python --version\)/)).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /Copiar logs/ }));
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    expect(writeText.mock.calls[0][0]).toContain('[OUT]');
+  });
+
+  it('gerencia pastas vigiadas em Preferências e importa subpastas em lote', async () => {
+    const pickFolder = vi
+      .fn<() => Promise<string | null>>()
+      .mockResolvedValueOnce('C:/Vigiadas/Extras')
+      .mockResolvedValueOnce('C:/Lote');
+    const addWatchedFolder = vi.fn(mockApi.addWatchedFolder);
+    const removeWatchedFolder = vi.fn(mockApi.removeWatchedFolder);
+    const addToolsBatch = vi.fn(mockApi.addToolsBatch);
+    const bindings = createBindings({
+      pickFolder,
+      addWatchedFolder,
+      removeWatchedFolder,
+      addToolsBatch,
+    });
+    render(App, { props: { bindings } });
+    await screen.findByRole('heading', { name: 'Todas as ferramentas' });
+
+    await userEvent.click(screen.getByRole('button', { name: /Preferências/ }));
+    const prefsDialog = await screen.findByRole('dialog', { name: 'Preferências' });
+    await userEvent.click(within(prefsDialog).getByRole('button', { name: /Adicionar pasta/ }));
+    await waitFor(() => expect(addWatchedFolder).toHaveBeenCalledWith('C:/Vigiadas/Extras'));
+    expect(await within(prefsDialog).findByText('C:/Vigiadas/Extras')).toBeInTheDocument();
+
+    await userEvent.click(
+      within(prefsDialog).getByRole('button', { name: 'Remover pasta vigiada C:/Vigiadas/Extras' }),
+    );
+    await waitFor(() => expect(removeWatchedFolder).toHaveBeenCalledWith('C:/Vigiadas/Extras'));
+    await userEvent.click(within(prefsDialog).getByRole('button', { name: 'Fechar diálogo' }));
+
+    // Importação em lote via Adicionar ferramenta
+    await userEvent.click(screen.getByRole('button', { name: /Adicionar ferramenta/ }));
+    const addDialog = await screen.findByRole('dialog', { name: 'Adicionar ferramenta' });
+    await userEvent.click(within(addDialog).getByRole('button', { name: /Importar em lote/ }));
+
+    const batchDialog = await screen.findByRole('dialog', { name: 'Importar ferramentas em lote' });
+    await userEvent.click(within(batchDialog).getByRole('button', { name: /Escolher pasta/ }));
+    expect(await within(batchDialog).findByText('ferramenta-alpha')).toBeInTheDocument();
+    expect(within(batchDialog).getByText('skill-beta')).toBeInTheDocument();
+
+    await userEvent.click(within(batchDialog).getByLabelText('Selecionar Util Gamma'));
+    await userEvent.click(
+      within(batchDialog).getByRole('button', { name: /Importar selecionadas \(2\)/ }),
+    );
+
+    await waitFor(() => expect(addToolsBatch).toHaveBeenCalledOnce());
+    expect(await screen.findByRole('button', { name: 'Abrir Ferramenta Alpha' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Abrir Skill Beta' })).toBeInTheDocument();
+  });
+
+  it('exporta, inspeciona e importa backup em Preferências nos modos mesclar e substituir', async () => {
+    await mockApi.installOfficialTool({ toolId: 'scriptorium' });
+    const exportBackup = vi.fn(mockApi.exportBackup);
+    const inspectBackup = vi.fn(mockApi.inspectBackup);
+    const importBackup = vi.fn(mockApi.importBackup);
+    const bindings = createBindings({ exportBackup, inspectBackup, importBackup });
+    render(App, { props: { bindings } });
+    await screen.findByRole('heading', { name: 'Todas as ferramentas' });
+
+    await userEvent.click(screen.getByRole('button', { name: /Preferências/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Preferências' });
+
+    await userEvent.click(within(dialog).getByRole('button', { name: /Exportar backup/ }));
+    await waitFor(() => expect(exportBackup).toHaveBeenCalledOnce());
+    expect(await within(dialog).findByText(/Backup exportado: 1 ferramenta/)).toBeInTheDocument();
+
+    await userEvent.click(within(dialog).getByRole('button', { name: /Importar backup/ }));
+    await waitFor(() => expect(inspectBackup).toHaveBeenCalledOnce());
+    expect(await within(dialog).findByText('Resumo do backup selecionado')).toBeInTheDocument();
+    expect(within(dialog).getByText(/1 ID\(s\) já existente\(s\): scriptorium/)).toBeInTheDocument();
+
+    await userEvent.click(within(dialog).getByLabelText(/Substituir/));
+    await userEvent.click(within(dialog).getByRole('button', { name: /Aplicar backup/ }));
+    await waitFor(() =>
+      expect(importBackup).toHaveBeenCalledWith(
+        'C:/Users/JysNexus/Backups/jysnexus-backup.json',
+        'replace',
+      ),
+    );
+    expect(await within(dialog).findByText(/Backup importado: 1 ferramenta/)).toBeInTheDocument();
+  });
+
+  it('oferece ações práticas em Problemas para relocalizar, remover, abrir pasta e ver ferramenta', async () => {
+    const pickFolder = vi.fn(async () => 'D:/NovaPasta/exemplo-app');
+    const relocateTool = vi.fn(mockApi.relocateTool);
+    const openPathFolder = vi.fn(mockApi.openPathFolder);
+    const removeTool = vi.fn(mockApi.removeTool);
+    const baseSnapshot = await mockApi.listTools();
+    const issueSnapshot = {
+      ...baseSnapshot,
+      issues: [
+        {
+          severity: 'warning' as const,
+          code: 'missing_path',
+          message: 'A pasta cadastrada não existe no disco.',
+          toolId: 'exemplo-app',
+          path: 'tools/exemplo-app',
+        },
+        {
+          severity: 'error' as const,
+          code: 'invalid_json',
+          message: 'JSON malformado no manifesto.',
+          toolId: 'exemplo-cli',
+          path: 'tools/exemplo-cli/jys.json',
+        },
+      ],
+    };
+    const listTools = vi.fn(async () => issueSnapshot);
+    const bindings = createBindings({
+      listTools,
+      pickFolder,
+      relocateTool,
+      openPathFolder,
+      removeTool,
+    });
+    render(App, { props: { bindings } });
+    await screen.findByRole('heading', { name: 'Todas as ferramentas' });
+
+    await userEvent.click(screen.getByRole('button', { name: /Problemas/ }));
+    expect(await screen.findByText('missing_path')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /Relocalizar pasta/ }));
+    await waitFor(() =>
+      expect(relocateTool).toHaveBeenCalledWith('exemplo-app', 'D:/NovaPasta/exemplo-app'),
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: /Remover do catálogo/ }));
+    const confirm = await screen.findByRole('dialog', { name: 'Remover do catálogo' });
+    await userEvent.click(within(confirm).getByRole('button', { name: 'Confirmar remoção' }));
+    await waitFor(() => expect(removeTool).toHaveBeenCalledWith('exemplo-app'));
+
+    await userEvent.click(screen.getByRole('button', { name: /Abrir pasta/ }));
+    await waitFor(() => expect(openPathFolder).toHaveBeenCalledWith('tools/exemplo-cli/jys.json'));
+
+    await userEvent.click(screen.getByRole('button', { name: /Ver ferramenta/ }));
+    expect(await screen.findByRole('heading', { name: /Exemplo CLI/ })).toBeInTheDocument();
+  });
+
+  it('ordena ferramentas no catálogo e suporta atalhos Ctrl+, e Ctrl+Shift+R', async () => {
+    const rescanTools = vi.fn(mockApi.rescanTools);
+    const bindings = createBindings({ rescanTools });
+    render(App, { props: { bindings } });
+    await screen.findByRole('heading', { name: 'Todas as ferramentas' });
+
+    const sortSelect = screen.getByLabelText('Ordenar por');
+    await userEvent.selectOptions(sortSelect, 'type');
+    const buttonsByType = screen
+      .getAllByRole('button', { name: /^Abrir Exemplo / })
+      .map((btn) => btn.getAttribute('aria-label'));
+    expect(buttonsByType[0]).toBe('Abrir Exemplo App');
+
+    await userEvent.selectOptions(sortSelect, 'name');
+    const buttonsByName = screen
+      .getAllByRole('button', { name: /^Abrir Exemplo / })
+      .map((btn) => btn.getAttribute('aria-label'));
+    expect(buttonsByName).toEqual([
+      'Abrir Exemplo App',
+      'Abrir Exemplo CLI',
+      'Abrir Exemplo MCP',
+      'Abrir Exemplo Skill',
+    ]);
+
+    fireEvent.keyDown(window, { key: 'r', ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(rescanTools).toHaveBeenCalledOnce());
+
+    fireEvent.keyDown(window, { key: ',', ctrlKey: true });
+    expect(await screen.findByRole('dialog', { name: 'Preferências' })).toBeInTheDocument();
   });
 });

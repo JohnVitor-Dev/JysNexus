@@ -11,7 +11,9 @@
     Clock,
     Command,
     Folder,
+    Layers,
     LayoutGrid,
+    Package,
     PanelLeftClose,
     PanelLeftOpen,
     Plug,
@@ -36,10 +38,13 @@
   import { defaultBindings, type AppBindings } from './lib/bindings';
   import { safeHexColor, toolTypeLabels, toolTypeValues, type CatalogView } from './lib/presentation';
   import AddToolDialog from './components/AddToolDialog.svelte';
+  import BatchImportDialog from './components/BatchImportDialog.svelte';
   import Catalog from './components/Catalog.svelte';
   import CollectionsDialog from './components/CollectionsDialog.svelte';
   import CommandPalette from './components/CommandPalette.svelte';
+  import IntegrationsView from './components/IntegrationsView.svelte';
   import KeyboardHelp from './components/KeyboardHelp.svelte';
+  import OfficialStore from './components/OfficialStore.svelte';
   import Orphans from './components/Orphans.svelte';
   import PreferencesDialog from './components/PreferencesDialog.svelte';
   import Problems from './components/Problems.svelte';
@@ -47,14 +52,15 @@
   import UpdateDialog from './components/UpdateDialog.svelte';
 
   let { bindings = defaultBindings }: { bindings?: AppBindings } = $props();
-  type Page = 'catalog' | 'problems' | 'orphans';
-  type ModalKind = 'palette' | 'help' | 'add-tool' | 'preferences' | 'collections' | 'update';
+  type Page = 'catalog' | 'official' | 'integrations' | 'problems' | 'orphans';
+  type ModalKind = 'palette' | 'help' | 'add-tool' | 'batch-import' | 'preferences' | 'collections' | 'update';
   type Toast = { id: number; message: string; kind: 'success' | 'error' | 'info' };
 
   let snapshot = $state<ToolSnapshot | null>(null);
   let organization = $state<OrganizationView | null>(null);
   let recents = $state<RecentTool[]>([]);
   let availableUpdate = $state<UpdateInfo | null>(null);
+  let appVersion = $state('');
   let loading = $state(true);
   let loadError = $state('');
   let scanning = $state(false);
@@ -156,7 +162,7 @@
 
   async function initialize(): Promise<void> {
     try {
-      const [preferences, current, org, recentList] = await Promise.all([
+      const [preferences, current, org, recentList, version] = await Promise.all([
         bindings.api.getPreferences().catch((error): PreferenceMap => {
           addToast(`Não foi possível carregar as preferências: ${errorMessage(error)}`, 'error');
           return {};
@@ -167,11 +173,13 @@
           return null;
         }),
         bindings.api.getRecentTools().catch((): RecentTool[] => []),
+        bindings.api.getAppVersion().catch(() => ''),
       ]);
       sidebarCollapsed = preferences['sidebar.collapsed'] === 'true';
       snapshot = current;
       organization = org;
       recents = recentList;
+      appVersion = version;
       loadError = '';
       void checkUpdatesSilently();
     } catch (error) {
@@ -306,6 +314,31 @@
     }
   }
 
+  async function refreshCatalogAfterMutation(): Promise<void> {
+    try {
+      snapshot = await bindings.api.listTools();
+      await refreshOrganization();
+      await refreshRecents();
+    } catch (error) {
+      addToast(`Não foi possível atualizar o catálogo: ${errorMessage(error)}`, 'error');
+    }
+  }
+
+  async function handleOfficialInstalled(_installed: Tool): Promise<void> {
+    await refreshCatalogAfterMutation();
+  }
+
+  async function handleBatchImported(created: Tool[]): Promise<void> {
+    activeModal = null;
+    await refreshCatalogAfterMutation();
+    page = 'catalog';
+    selectedId = null;
+    addToast(
+      `${created.length} ${created.length === 1 ? 'ferramenta importada' : 'ferramentas importadas'} para o catálogo.`,
+      'success',
+    );
+  }
+
   function openTool(id: string): void {
     selectedId = id;
     page = 'catalog';
@@ -338,7 +371,19 @@
       else openModal('palette');
       return;
     }
+    if ((event.ctrlKey || event.metaKey) && event.key === ',') {
+      if (hasOpenDialog && activeModal !== 'preferences') return;
+      event.preventDefault();
+      if (activeModal === 'preferences') closeModal();
+      else openModal('preferences');
+      return;
+    }
     if (hasOpenDialog) return;
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLocaleLowerCase() === 'r') {
+      event.preventDefault();
+      void rescan();
+      return;
+    }
     if (!isTyping && event.key === '?') {
       event.preventDefault();
       openModal('help');
@@ -411,6 +456,26 @@
             <span class="nav-text">Recentes</span>
             <span class="nav-count">{recentCount}</span>
           {/if}
+        </button>
+        <button
+          class={page === 'official' && !selectedId ? 'nav-item active' : 'nav-item'}
+          type="button"
+          aria-current={page === 'official' && !selectedId ? 'page' : undefined}
+          onclick={() => { selectedId = null; page = 'official'; }}
+          title={sidebarCollapsed ? 'Catálogo Oficial' : undefined}
+        >
+          <Package size={16} aria-hidden="true" />
+          {#if !sidebarCollapsed}<span class="nav-text">Catálogo Oficial</span>{/if}
+        </button>
+        <button
+          class={page === 'integrations' && !selectedId ? 'nav-item active' : 'nav-item'}
+          type="button"
+          aria-current={page === 'integrations' && !selectedId ? 'page' : undefined}
+          onclick={() => { selectedId = null; page = 'integrations'; }}
+          title={sidebarCollapsed ? 'Onde está ativo' : undefined}
+        >
+          <Layers size={16} aria-hidden="true" />
+          {#if !sidebarCollapsed}<span class="nav-text">Onde está ativo</span>{/if}
         </button>
       </nav>
 
@@ -578,6 +643,9 @@
           <span class="nav-text">Recolher menu</span>
         {/if}
       </button>
+      {#if !sidebarCollapsed && appVersion}
+        <p class="sidebar-version">v{appVersion}</p>
+      {/if}
     </div>
   </aside>
 
@@ -593,7 +661,15 @@
           </nav>
         {:else}
           <span class="context-label">
-            {page === 'problems' ? 'Problemas' : page === 'orphans' ? 'Órfãos' : 'Catálogo'}
+            {page === 'official'
+              ? 'Catálogo Oficial'
+              : page === 'integrations'
+                ? 'Onde está ativo'
+                : page === 'problems'
+                  ? 'Problemas'
+                  : page === 'orphans'
+                    ? 'Órfãos'
+                    : 'Catálogo'}
           </span>
         {/if}
       </div>
@@ -630,8 +706,30 @@
         {:else}
           <div class="error-state"><h2>Ferramenta não encontrada</h2><p>Ela pode ter sido removida do catálogo.</p><button type="button" class="button secondary" onclick={goCatalog}>Voltar ao catálogo</button></div>
         {/if}
+      {:else if page === 'official'}
+        <OfficialStore
+          {bindings}
+          onOpenTool={openTool}
+          onInstalled={handleOfficialInstalled}
+          onToast={addToast}
+        />
+      {:else if page === 'integrations'}
+        <IntegrationsView
+          {bindings}
+          onOpenTool={openTool}
+          onToast={addToast}
+        />
       {:else if page === 'problems'}
-        <Problems issues={allIssues} busy={scanning} onRescan={rescan} />
+        <Problems
+          issues={allIssues}
+          {tools}
+          {bindings}
+          busy={scanning}
+          onRescan={rescan}
+          onOpenTool={openTool}
+          onCatalogChanged={refreshCatalogAfterMutation}
+          onToast={addToast}
+        />
       {:else if page === 'orphans'}
         <Orphans
           orphans={organization?.orphans ?? []}
@@ -675,7 +773,11 @@
     actions={[
       { id: 'rescan', title: 'Reescanear ferramentas', detail: 'Atualizar o catálogo local', icon: 'rescan', run: () => { closeModal(); void rescan(); } },
       { id: 'add-tool', title: 'Adicionar ferramenta', detail: 'Catalogar uma pasta existente no computador', icon: 'new', run: () => openModal('add-tool') },
+      { id: 'batch-import', title: 'Importar ferramentas em lote', detail: 'Inspecionar e importar várias subpastas de uma vez', icon: 'batch', run: () => openModal('batch-import') },
+      { id: 'official', title: 'Ir para Catálogo Oficial', detail: 'Instalar ferramentas e skills curadas', icon: 'store', run: () => { closeModal(); selectedId = null; page = 'official'; } },
+      { id: 'integrations', title: 'Ir para Onde está ativo', detail: 'Ver integrações MCP e skills por agente', icon: 'integrations', run: () => { closeModal(); selectedId = null; page = 'integrations'; } },
       { id: 'problems', title: 'Ir para Problemas', detail: 'Ver erros e avisos do catálogo', icon: 'problems', run: () => { closeModal(); selectedId = null; page = 'problems'; } },
+      { id: 'preferences', title: 'Abrir Preferências', detail: 'Pastas vigiadas, backup e atalhos', icon: 'prefs', run: () => openModal('preferences') },
       { id: 'check-updates', title: 'Verificar atualizações', detail: 'Buscar nova versão do JysNexus', icon: 'update', run: () => { closeModal(); void checkUpdatesManually(); } },
     ]}
   />
@@ -695,6 +797,7 @@
     {availableUpdate}
     onUpdateFound={(update) => { availableUpdate = update; }}
     onOpenUpdate={() => openModal('update')}
+    onCatalogChanged={refreshCatalogAfterMutation}
     onClose={closeModal}
     onToast={addToast}
   />
@@ -704,7 +807,19 @@
 {/if}
 {#if activeModal === 'help'}<KeyboardHelp onClose={closeModal} />{/if}
 {#if activeModal === 'add-tool'}
-  <AddToolDialog {bindings} onClose={closeModal} onSaved={handleToolAdded} />
+  <AddToolDialog
+    {bindings}
+    onClose={closeModal}
+    onSaved={handleToolAdded}
+    onOpenBatchImport={() => openModal('batch-import')}
+  />
+{/if}
+{#if activeModal === 'batch-import'}
+  <BatchImportDialog
+    {bindings}
+    onClose={closeModal}
+    onImported={handleBatchImported}
+  />
 {/if}
 
 <style>
@@ -935,6 +1050,12 @@
     margin-top: 12px;
     padding-top: 12px;
     border-top: 1px solid var(--color-border);
+  }
+
+  .sidebar-version {
+    margin: 6px 10px 0;
+    color: var(--color-text-muted);
+    font: 11px var(--font-mono);
   }
 
   .shell.collapsed .brand {

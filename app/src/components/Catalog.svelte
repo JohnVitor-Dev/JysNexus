@@ -53,11 +53,14 @@
     onToast: (message: string, kind?: 'success' | 'error' | 'info') => void;
   } = $props();
 
+  type SortBy = 'name' | 'status' | 'type' | 'recents';
+
   let query = $state('');
   let userFilter = $state<UserType | 'all'>('all');
   let statusFilter = $state<ToolStatus | 'all'>('all');
   let tagFilter = $state('all');
   let showArchived = $state(false);
+  let sortBy = $state<SortBy>('name');
   let filtersOpen = $state(false);
   let favoriteBusy = $state('');
 
@@ -137,9 +140,16 @@
     }
   });
 
+  const statusSortRank: Record<ToolStatus, number> = {
+    ready: 0,
+    development: 1,
+    idea: 2,
+    archived: 3,
+  };
+
   let filtered = $derived.by(() => {
     const needle = normalizeText(query);
-    return viewTools.filter((tool) => {
+    const list = viewTools.filter((tool) => {
       const status = statusFor(tool);
       if (!showArchived && status === 'archived') return false;
       const textMatches = !needle || normalizedText(tool).includes(needle);
@@ -147,6 +157,22 @@
       const statusMatches = statusFilter === 'all' || status === statusFilter;
       const tagMatches = tagFilter === 'all' || tagsFor(tool).includes(tagFilter);
       return textMatches && userMatches && statusMatches && tagMatches;
+    });
+
+    const recentRank = new Map(recents.map((item, idx) => [item.toolId, idx]));
+    return [...list].sort((a, b) => {
+      if (sortBy === 'status') {
+        const diff = statusSortRank[statusFor(a)] - statusSortRank[statusFor(b)];
+        if (diff !== 0) return diff;
+      } else if (sortBy === 'type') {
+        const diff = toolTypeLabels[a.type].localeCompare(toolTypeLabels[b.type], 'pt-BR');
+        if (diff !== 0) return diff;
+      } else if (sortBy === 'recents') {
+        const ra = recentRank.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+        const rb = recentRank.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+        if (ra !== rb) return ra - rb;
+      }
+      return a.name.localeCompare(b.name, 'pt-BR');
     });
   });
 
@@ -284,6 +310,16 @@
           <Search size={15} aria-hidden="true" />
           <span class="sr-only">Filtrar nesta visão</span>
           <input bind:value={query} type="search" placeholder="Filtrar nesta visão…" />
+        </label>
+
+        <label class="sort-select">
+          <span class="sr-only">Ordenar ferramentas</span>
+          <select bind:value={sortBy} aria-label="Ordenar por">
+            <option value="name">Nome (A–Z)</option>
+            <option value="status">Status</option>
+            <option value="type">Tipo</option>
+            <option value="recents">Recentes</option>
+          </select>
         </label>
 
         <button
@@ -610,6 +646,22 @@
     font-size: 12px;
     font-weight: 500;
     white-space: nowrap;
+  }
+
+  .sort-select select {
+    min-height: 40px;
+    padding: 0 12px;
+    border: 1px solid var(--color-border);
+    border-radius: 9px;
+    background: var(--color-surface);
+    color: var(--color-text);
+    font-size: 12px;
+    font-weight: 500;
+  }
+
+  .sort-select select:hover {
+    border-color: var(--color-border-strong);
+    background: var(--color-surface-2);
   }
 
   .filters-toggle:hover,

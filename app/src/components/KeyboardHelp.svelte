@@ -18,6 +18,8 @@
       <p>Use estes atalhos para navegar rapidamente pelo JysNexus.</p>
       <dl>
         <div><dt><kbd>Ctrl</kbd> + <kbd>K</kbd></dt><dd>Abrir busca rápida</dd></div>
+        <div><dt><kbd>Ctrl</kbd> + <kbd>,</kbd></dt><dd>Abrir preferências</dd></div>
+        <div><dt><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>R</kbd></dt><dd>Reescanear catálogo</dd></div>
         <div><dt><kbd>?</kbd></dt><dd>Mostrar esta ajuda</dd></div>
         <div><dt><kbd>G</kbd>, depois <kbd>H</kbd></dt><dd>Voltar ao catálogo</dd></div>
         <div><dt><kbd>Esc</kbd></dt><dd>Fechar diálogo ou busca</dd></div>

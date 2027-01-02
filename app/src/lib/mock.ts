@@ -3,12 +3,20 @@ import type {
   ActivationStatus,
   AddToolInput,
   AgentId,
+  BackupImportMode,
+  BackupImportResult,
+  BackupSummary,
+  BatchInspection,
   Collection,
   CollectionInput,
   CoreEventHandlers,
   FolderInspection,
+  InstallOfficialToolInput,
   IntegrationKind,
   LogEntry,
+  OfficialCatalogItem,
+  OfficialCatalogView,
+  OfficialCategory,
   OrganizationView,
   PendingItem,
   RecentTool,
@@ -16,6 +24,7 @@ import type {
   RunRecord,
   SearchHit,
   Tool,
+  ToolActivationSummary,
   ToolCard,
   ToolDoc,
   ToolOrgPatch,
@@ -172,6 +181,138 @@ const examples: Tool[] = [
   ),
 ];
 
+const MAX_WATCHED_FOLDERS = 16;
+const ALL_AGENTS: AgentId[] = ['opencode', 'copilot', 'cursor', 'claude', 'agents'];
+
+const officialCategories: OfficialCategory[] = [
+  {
+    id: 'skills',
+    name: 'Skills para Agentes',
+    description: 'Skills especializadas reutilizáveis para fluxos de engenharia, UX e curadoria.',
+  },
+  {
+    id: 'cli',
+    name: 'Ferramentas CLI',
+    description: 'Utilitários independentes de linha de comando.',
+  },
+];
+
+const officialCatalogTools: Array<Omit<OfficialCatalogItem, 'installed' | 'installedDir'>> = [
+  {
+    relativePath: 'skills/design-ux-global',
+    category: 'skills',
+    featured: true,
+    card: {
+      schemaVersion: 2,
+      id: 'design-ux-global',
+      name: 'Design UX Global',
+      type: 'skill',
+      description:
+        'Audita, cria ou redesenha interfaces com foco em design visual, hierarquia, contraste e usabilidade.',
+      status: 'ready',
+      tags: ['ux', 'ui', 'design', 'auditoria', 'acessibilidade'],
+      users: ['agent', 'human'],
+      actions: {
+        open: { label: 'Abrir SKILL.md', path: 'SKILL.md' },
+        skill: {
+          entry: 'SKILL.md',
+          instructions:
+            'Instale como link ou copie para a pasta de skills do agente para auditar, criar ou redesenhar interfaces com regras consolidadas em references/.',
+        },
+      },
+    },
+  },
+  {
+    relativePath: 'skills/diakosmo',
+    category: 'skills',
+    featured: true,
+    card: {
+      schemaVersion: 2,
+      id: 'diakosmo',
+      name: 'Diakosmo',
+      type: 'skill',
+      description:
+        'Ajuda a escrever, revisar, refatorar e planejar código e estrutura de projetos com foco em reduzir complexidade.',
+      status: 'ready',
+      tags: ['arquitetura', 'refatoracao', 'revisao', 'design-codigo'],
+      users: ['agent'],
+      actions: {
+        open: { label: 'Abrir SKILL.md', path: 'SKILL.md' },
+        skill: {
+          entry: 'SKILL.md',
+          instructions:
+            'Instale como link ou copie para a pasta de skills do agente para aplicar princípios de design de software de baixa complexidade.',
+        },
+      },
+    },
+  },
+  {
+    relativePath: 'skills/isidore-curator',
+    category: 'skills',
+    featured: false,
+    card: {
+      schemaVersion: 2,
+      id: 'isidore-curator',
+      name: 'Isidore Curator',
+      type: 'skill',
+      description:
+        'Transforma PDFs ou capítulos extraídos em skills estruturadas, com validação automática das notas.',
+      status: 'ready',
+      tags: ['curadoria', 'pdf', 'skills', 'extracao'],
+      users: ['agent'],
+      actions: {
+        open: { label: 'Abrir SKILL.md', path: 'SKILL.md' },
+        install: {
+          label: 'Instalar dependências',
+          instructions:
+            'Instale a dependência Python dos scripts embarcados:\n\n```bash\npython -m pip install -r scripts/requirements.txt\n```',
+          command: ['python', '-m', 'pip', 'install', '-r', 'scripts/requirements.txt'],
+          cwd: '.',
+        },
+        skill: {
+          entry: 'SKILL.md',
+          instructions:
+            'Instale como link ou copie para a pasta de skills do agente. Requer Python 3 com pymupdf4llm para os scripts auxiliares.',
+        },
+      },
+    },
+  },
+  {
+    relativePath: 'cli/scriptorium',
+    category: 'cli',
+    featured: true,
+    card: {
+      schemaVersion: 2,
+      id: 'scriptorium',
+      name: 'Scriptorium',
+      type: 'cli',
+      description:
+        'Converte PDFs localmente em Markdown, exporta imagens e separa capítulos usando PyMuPDF4LLM sem acesso à rede.',
+      version: '0.1.0',
+      status: 'ready',
+      tags: ['pdf', 'markdown', 'cli', 'python', 'ocr'],
+      users: ['human', 'agent'],
+      notes:
+        'Requer Python 3 e `pymupdf4llm`. Aceita arquivos PDF ou diretórios, `--recursivo`, `--sobrescrever`, `--sem-ocr` e `--separar <markdown>`.',
+      actions: {
+        open: { label: 'Abrir README', path: 'README.md' },
+        run: {
+          label: 'Executar Scriptorium',
+          command: ['python', 'scriptorium.py', '--help'],
+          cwd: '.',
+        },
+        install: {
+          label: 'Instalar dependências',
+          instructions:
+            'Instale o PyMuPDF4LLM antes de converter PDFs:\n\n```bash\npython -m pip install -r requirements.txt\n```',
+          command: ['python', '-m', 'pip', 'install', '-r', 'requirements.txt'],
+          cwd: '.',
+        },
+      },
+    },
+  },
+];
+
 let tools = examples.map((tool) => clone(tool));
 let runSeq = 0;
 let logSeq = 0;
@@ -180,7 +321,21 @@ const logs = new Map<string, LogEntry[]>();
 const runs = new Map<string, RunRecord>();
 const activations = new Map<string, ActivationStatus>();
 const preferences: Record<string, string> = {};
-let mockRunTimer: ReturnType<typeof setTimeout> | undefined;
+let watchedFolders: string[] = [];
+const mockRunTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+interface MockBackupPayload {
+  schemaVersion: 1;
+  exportedAt: string;
+  appVersion: string;
+  catalogEntries: Array<{ path: string; card: ToolCard; source: ToolSource }>;
+  watchedFolders: string[];
+  collections: Collection[];
+  orgEntries: Array<[string, MockOrgEntry]>;
+  preferences: Record<string, string>;
+}
+const backups = new Map<string, MockBackupPayload>();
+const DEFAULT_BACKUP_PATH = 'C:/Users/JysNexus/Backups/jysnexus-backup.json';
 
 type MockOrgEntry = {
   status?: ToolStatus;
@@ -325,7 +480,181 @@ function resolveActionCommand(tool: Tool, action: ActionKind): { command: string
   throw { code: 'missing_action', message: 'Ação executável não declarada na ficha.' };
 }
 
-const mockApi = {
+function cleanPath(raw: string): string {
+  return raw.trim().replace(/[\\/]+$/, '');
+}
+
+function normalizePathKey(raw: string): string {
+  return cleanPath(raw).replace(/\\/g, '/').toLocaleLowerCase();
+}
+
+function isValidToolId(id: string): boolean {
+  return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) && id.length >= 2 && id.length <= 64;
+}
+
+function mcpTargetPath(agent: AgentId): string | null {
+  switch (agent) {
+    case 'opencode':
+      return '.opencode/opencode.json';
+    case 'copilot':
+      return '.mcp.json';
+    case 'cursor':
+      return '.cursor/mcp.json';
+    case 'claude':
+    case 'agents':
+      return null;
+  }
+}
+
+function mcpUnavailableMessage(agent: AgentId): string | null {
+  if (agent === 'claude') {
+    return 'Claude Code compartilha .mcp.json com GitHub Copilot no workspace.';
+  }
+  if (agent === 'agents') {
+    return 'Pasta .agents suporta apenas skills neste workspace.';
+  }
+  return null;
+}
+
+function skillTargetPath(agent: AgentId, toolId: string): string {
+  switch (agent) {
+    case 'opencode':
+      return `.opencode/skills/${toolId}`;
+    case 'copilot':
+      return `.github/skills/${toolId}`;
+    case 'cursor':
+      return `.cursor/skills/${toolId}`;
+    case 'claude':
+      return `.claude/skills/${toolId}`;
+    case 'agents':
+      return `.agents/skills/${toolId}`;
+  }
+}
+
+function buildToolActivations(tool: Tool): ActivationStatus[] {
+  const hasMcp = Boolean(tool.actions.mcp?.config);
+  const hasSkill = Boolean(tool.actions.skill || tool.type === 'skill');
+  const serverName = tool.actions.mcp?.serverName || tool.id;
+  const snippet = tool.actions.mcp?.config
+    ? JSON.stringify({ [serverName]: tool.actions.mcp.config }, null, 2)
+    : null;
+
+  return ALL_AGENTS.flatMap((agent) =>
+    (['mcp', 'skill'] as IntegrationKind[]).map((kind) => {
+      const stored = activations.get(`${tool.id}:${agent}:${kind}`);
+      if (stored) return clone(stored);
+      if (kind === 'mcp') {
+        const targetPath = mcpTargetPath(agent);
+        const supportsMcp = targetPath !== null;
+        return {
+          agent,
+          kind,
+          state: 'inactive' as const,
+          available: supportsMcp && hasMcp,
+          message: supportsMcp ? null : mcpUnavailableMessage(agent),
+          targetPath,
+          entryKey: supportsMcp ? serverName : null,
+          snippet: supportsMcp ? snippet : null,
+        };
+      }
+      return {
+        agent,
+        kind,
+        state: 'inactive' as const,
+        available: hasSkill,
+        message: null,
+        targetPath: skillTargetPath(agent, tool.id),
+        entryKey: tool.id,
+        snippet: null,
+      };
+    }),
+  );
+}
+
+function buildFolderInspection(clean: string): FolderInspection {
+  const parts = clean.split(/[\\/]/).filter(Boolean);
+  const folderName = parts[parts.length - 1] || 'ferramenta';
+  const hasManifest = /com-manifest|manifest|jys|alpha/i.test(clean);
+  const hasSkillMd = /skill/i.test(clean);
+  const id = slugifyFolder(folderName);
+  const name = folderName
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toLocaleUpperCase() + part.slice(1))
+    .join(' ');
+  return {
+    path: clean,
+    folderName,
+    exists: Boolean(clean) && !/missing|inexistente/i.test(clean),
+    hasManifest,
+    manifestError: null,
+    hasReadme: !hasSkillMd,
+    hasSkillMd,
+    suggestedCard: {
+      schemaVersion: 2,
+      id,
+      name: name || 'Nova ferramenta',
+      type: hasSkillMd ? 'skill' : hasManifest ? 'cli' : 'other',
+      description: hasManifest
+        ? 'Carregada automaticamente do jys.json encontrado na pasta.'
+        : hasSkillMd
+          ? 'Skill detectada a partir do SKILL.md na pasta.'
+          : 'Resumo extraído do README.md da pasta.',
+      status: 'development',
+      users: hasSkillMd ? ['agent'] : ['human'],
+      actions: hasManifest
+        ? { run: { label: 'Executar', command: ['python', 'main.py'], cwd: '.' } }
+        : undefined,
+    },
+  };
+}
+
+function resolveBackupPayload(path: string): MockBackupPayload {
+  const clean = cleanPath(path);
+  if (!clean || /missing|inexistente/i.test(clean)) {
+    throw { code: 'io_error', message: 'Arquivo de backup não encontrado.' };
+  }
+  if (/invalid|corrupt/i.test(clean)) {
+    throw { code: 'invalid_json', message: 'Arquivo de backup inválido ou corrompido.' };
+  }
+  const existing = backups.get(normalizePathKey(clean));
+  if (existing) return clone(existing);
+  if (normalizePathKey(clean) === normalizePathKey(DEFAULT_BACKUP_PATH)) {
+    return {
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      appVersion: '0.2.0',
+      catalogEntries: [],
+      watchedFolders: [],
+      collections: [],
+      orgEntries: [],
+      preferences: {},
+    };
+  }
+  throw { code: 'io_error', message: 'Arquivo de backup não encontrado.' };
+}
+
+function summarizeBackup(payload: MockBackupPayload): BackupSummary {
+  const existingIds = new Set(tools.map((tool) => tool.id));
+  const conflictingToolIds = payload.catalogEntries
+    .map((entry) => entry.card.id)
+    .filter((id) => existingIds.has(id));
+  const missingPathsOnHost = payload.catalogEntries.filter((entry) =>
+    /missing|inexistente/i.test(entry.path),
+  ).length;
+  return {
+    exportedAt: payload.exportedAt,
+    appVersion: payload.appVersion,
+    catalogEntries: payload.catalogEntries.length,
+    watchedFolders: payload.watchedFolders.length,
+    collections: payload.collections.length,
+    organizedTools: payload.orgEntries.length,
+    missingPathsOnHost,
+    conflictingToolIds,
+  };
+}
+
+const mockApi: typeof realApi = {
   ...realApi,
   async ping() {
     return 'mock';
@@ -349,46 +678,11 @@ const mockApi = {
     return 'C:/projetos/meu-script';
   },
   async inspectFolder(path: string): Promise<FolderInspection> {
-    const cleanPath = path.trim().replace(/[\\/]+$/, '');
-    const parts = cleanPath.split(/[\\/]/).filter(Boolean);
-    const folderName = parts[parts.length - 1] || 'ferramenta';
-    const hasManifest = /com-manifest|manifest|jys/i.test(cleanPath);
-    const hasSkillMd = /skill/i.test(cleanPath);
-    const id = slugifyFolder(folderName);
-    const name = folderName
-      .split(/[-_\s]+/)
-      .filter(Boolean)
-      .map((part) => part.charAt(0).toLocaleUpperCase() + part.slice(1))
-      .join(' ');
-    return {
-      path: cleanPath,
-      folderName,
-      exists: Boolean(cleanPath),
-      hasManifest,
-      manifestError: null,
-      hasReadme: !hasSkillMd,
-      hasSkillMd,
-      suggestedCard: {
-        schemaVersion: 2,
-        id,
-        name: name || 'Nova ferramenta',
-        type: hasSkillMd ? 'skill' : hasManifest ? 'cli' : 'other',
-        description: hasManifest
-          ? 'Carregada automaticamente do jys.json encontrado na pasta.'
-          : hasSkillMd
-            ? 'Skill detectada a partir do SKILL.md na pasta.'
-            : 'Resumo extraído do README.md da pasta.',
-        status: 'development',
-        users: hasSkillMd ? ['agent'] : ['human'],
-        actions: hasManifest
-          ? { run: { label: 'Executar', command: ['python', 'main.py'], cwd: '.' } }
-          : undefined,
-      },
-    };
+    return buildFolderInspection(cleanPath(path));
   },
   async addTool(input: AddToolInput): Promise<Tool> {
     const id = input.card.id.trim();
-    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || id.length < 2) {
+    if (!isValidToolId(id)) {
       throw { code: 'schema_error', message: 'Id inválido: use kebab-case (2–64 caracteres).' };
     }
     if (tools.some((tool) => tool.id === id)) {
@@ -431,7 +725,19 @@ const mockApi = {
     const tool = tools.find((item) => item.id === request.toolId);
     if (!tool) throw { code: 'not_found', message: 'Ferramenta não encontrada.' };
     const resolved = resolveActionCommand(tool, request.action);
-    const [program, ...args] = resolved.command;
+    const [program, ...defaultArgs] = resolved.command;
+    let args = defaultArgs;
+    if (request.argsOverride !== undefined && request.argsOverride !== null) {
+      if (1 + request.argsOverride.length > 64) {
+        throw { code: 'invalid_args', message: 'Comando excede o limite máximo de 64 argumentos.' };
+      }
+      for (const token of request.argsOverride) {
+        if (token.includes('\0') || token.length > 1024) {
+          throw { code: 'invalid_args', message: 'Argumento inválido no comando.' };
+        }
+      }
+      args = [...request.argsOverride];
+    }
     const run: RunRecord = {
       id: `mock-run-${++runSeq}`,
       toolId: tool.id,
@@ -448,18 +754,25 @@ const mockApi = {
     const entry = makeLog(run.id, 'system', `Execução iniciada (${request.action}) para ${tool.name}.`);
     logs.get(run.id)?.push(entry);
     handlers.forEach((handler) => handler.onRunLog?.(entry));
-    mockRunTimer = setTimeout(() => {
-      const next = makeLog(run.id, 'stdout', `Olá, mundo! (${program} ${args.join(' ')})`);
+    const timer = setTimeout(() => {
+      mockRunTimers.delete(run.id);
+      const renderedCmd = args.length ? `${program} ${args.join(' ')}` : program;
+      const next = makeLog(run.id, 'stdout', `Olá, mundo! (${renderedCmd})`);
       logs.get(run.id)?.push(next);
       handlers.forEach((handler) => handler.onRunLog?.(next));
       const ended: RunRecord = { ...run, status: 'exited', exitCode: 0, endedAt: new Date().toISOString() };
       runs.set(run.id, ended);
       emitStatus(ended);
     }, 80);
+    mockRunTimers.set(run.id, timer);
     return run;
   },
   async stopRun(runId: string) {
-    if (mockRunTimer) clearTimeout(mockRunTimer);
+    const timer = mockRunTimers.get(runId);
+    if (timer) {
+      clearTimeout(timer);
+      mockRunTimers.delete(runId);
+    }
     const previous = runs.get(runId);
     if (!previous) throw new Error('Execução não encontrada.');
     const stopped: RunRecord = { ...previous, status: 'stopped', endedAt: new Date().toISOString() };
@@ -473,38 +786,80 @@ const mockApi = {
   async getLatestRun(toolId: string) {
     return [...runs.values()].reverse().find((run) => run.toolId === toolId) ?? null;
   },
+  async listToolRuns(toolId: string, limit = 50): Promise<RunRecord[]> {
+    const capped = Math.max(0, Math.min(limit, 50));
+    return [...runs.values()]
+      .filter((run) => run.toolId === toolId)
+      .reverse()
+      .slice(0, capped)
+      .map((run) => clone(run));
+  },
   async listActivations(toolId: string): Promise<ActivationStatus[]> {
     const tool = tools.find((item) => item.id === toolId);
-    const hasMcp = Boolean(tool?.actions.mcp?.config);
-    const hasSkill = Boolean(tool?.actions.skill || tool?.type === 'skill');
-    const serverName = tool?.actions.mcp?.serverName || toolId;
-    const snippet = tool?.actions.mcp?.config
-      ? JSON.stringify({ [serverName]: tool.actions.mcp.config }, null, 2)
-      : null;
-
-    return (['opencode', 'copilot'] as AgentId[]).flatMap((agent) =>
-      (['mcp', 'skill'] as IntegrationKind[]).map(
-        (kind) =>
-          activations.get(`${toolId}:${agent}:${kind}`) ?? {
-            agent,
-            kind,
-            state: 'inactive' as const,
-            available: kind === 'mcp' ? hasMcp : hasSkill,
-            targetPath:
-              kind === 'mcp'
-                ? agent === 'opencode'
-                  ? '.opencode/opencode.json'
-                  : '.mcp.json'
-                : agent === 'opencode'
-                  ? `.opencode/skills/${toolId}`
-                  : `.github/skills/${toolId}`,
-            entryKey: kind === 'mcp' ? serverName : toolId,
-            snippet: kind === 'mcp' ? snippet : null,
-          },
-      ),
-    );
+    if (!tool) {
+      return ALL_AGENTS.flatMap((agent) =>
+        (['mcp', 'skill'] as IntegrationKind[]).map(
+          (kind) =>
+            activations.get(`${toolId}:${agent}:${kind}`) ?? {
+              agent,
+              kind,
+              state: 'inactive' as const,
+              available: false,
+              message: kind === 'mcp' ? mcpUnavailableMessage(agent) : null,
+              targetPath: kind === 'mcp' ? mcpTargetPath(agent) : skillTargetPath(agent, toolId),
+              entryKey: kind === 'mcp' ? (mcpTargetPath(agent) ? toolId : null) : toolId,
+              snippet: null,
+            },
+        ),
+      );
+    }
+    return buildToolActivations(tool);
+  },
+  async listAllActivations(): Promise<ToolActivationSummary[]> {
+    const summaries: ToolActivationSummary[] = [];
+    const knownIds = new Set<string>();
+    for (const tool of tools) {
+      knownIds.add(tool.id);
+      const hasMcp = Boolean(tool.actions.mcp?.config);
+      const hasSkill = Boolean(tool.actions.skill || tool.type === 'skill');
+      const list = buildToolActivations(tool);
+      const hasLedger = list.some((item) => item.state !== 'inactive');
+      if (hasMcp || hasSkill || hasLedger) {
+        summaries.push({
+          toolId: tool.id,
+          toolName: tool.name,
+          type: tool.type,
+          inCatalog: true,
+          activations: list,
+        });
+      }
+    }
+    const orphanIds = new Set<string>();
+    for (const key of activations.keys()) {
+      const toolId = key.split(':')[0];
+      if (toolId && !knownIds.has(toolId)) orphanIds.add(toolId);
+    }
+    for (const orphanId of [...orphanIds].sort()) {
+      const list = await mockApi.listActivations(orphanId);
+      if (list.some((item) => item.state !== 'inactive')) {
+        summaries.push({
+          toolId: orphanId,
+          toolName: orphanId,
+          type: 'other',
+          inCatalog: false,
+          activations: list,
+        });
+      }
+    }
+    return summaries;
   },
   async applyMcpConfig(toolId: string, agent: AgentId): Promise<ActivationStatus> {
+    if (agent === 'claude' || agent === 'agents') {
+      throw {
+        code: 'activation_not_allowed',
+        message: 'Integração MCP não é suportada para este agente neste workspace.',
+      };
+    }
     const current = (await mockApi.listActivations(toolId)).find(
       (item) => item.agent === agent && item.kind === 'mcp',
     );
@@ -518,6 +873,12 @@ const mockApi = {
     return next;
   },
   async removeMcpConfig(toolId: string, agent: AgentId): Promise<ActivationStatus> {
+    if (agent === 'claude' || agent === 'agents') {
+      throw {
+        code: 'activation_not_allowed',
+        message: 'Integração MCP não é suportada para este agente neste workspace.',
+      };
+    }
     const current = (await mockApi.listActivations(toolId)).find(
       (item) => item.agent === agent && item.kind === 'mcp',
     );
@@ -767,13 +1128,288 @@ const mockApi = {
     if (!tools.some((tool) => tool.id === toolId)) throw new Error('Ferramenta não encontrada.');
   },
   async getAppVersion(): Promise<string> {
-    return '0.1.0';
+    return '0.2.0';
   },
   async checkForUpdate(): Promise<UpdateInfo | null> {
     return null;
   },
   async installUpdate(): Promise<void> {
     // Em modo mock não reinicia o processo.
+  },
+  async listOfficialCatalog(): Promise<OfficialCatalogView> {
+    const byId = new Map(tools.map((tool) => [tool.id, tool]));
+    return {
+      available: true,
+      rootDir: 'official-tools',
+      categories: officialCategories.map((category) => ({ ...category })),
+      items: officialCatalogTools.map((item) => {
+        const installedTool = byId.get(item.card.id);
+        return {
+          ...clone(item),
+          installed: Boolean(installedTool),
+          installedDir: installedTool?.dir ?? null,
+        };
+      }),
+      error: null,
+    };
+  },
+  async installOfficialTool(input: InstallOfficialToolInput): Promise<Tool> {
+    const item = officialCatalogTools.find((candidate) => candidate.card.id === input.toolId);
+    if (!item) {
+      throw { code: 'not_found', message: 'Ferramenta oficial não encontrada.' };
+    }
+    if (tools.some((tool) => tool.id === item.card.id)) {
+      throw { code: 'already_exists', message: 'Já existe uma ferramenta com esse id no catálogo.' };
+    }
+    const parent = input.targetParentDir?.trim()
+      ? cleanPath(input.targetParentDir)
+      : `C:/Users/JysNexus/installed-tools/${item.category}`;
+    const destDir = `${parent}/${item.card.id}`;
+    if (tools.some((tool) => normalizePathKey(tool.dir) === normalizePathKey(destDir))) {
+      throw { code: 'integration_conflict', message: 'A pasta de destino já está em uso.' };
+    }
+    const created = buildTool(item.card, destDir, 'external', true);
+    tools = [...tools, created];
+    emitWorkspace();
+    emitOrganization();
+    return clone(created);
+  },
+  async listWatchedFolders(): Promise<string[]> {
+    return [...watchedFolders];
+  },
+  async addWatchedFolder(path: string): Promise<string[]> {
+    const clean = cleanPath(path);
+    if (!clean || /missing|inexistente/i.test(clean)) {
+      throw { code: 'cwd_invalid', message: 'Pasta vigiada não encontrada.' };
+    }
+    const key = normalizePathKey(clean);
+    if (watchedFolders.some((folder) => normalizePathKey(folder) === key)) {
+      return [...watchedFolders];
+    }
+    if (watchedFolders.length >= MAX_WATCHED_FOLDERS) {
+      throw {
+        code: 'invalid_args',
+        message: `Limite máximo de ${MAX_WATCHED_FOLDERS} pastas vigiadas atingido.`,
+      };
+    }
+    watchedFolders = [...watchedFolders, clean];
+    emitWorkspace();
+    return [...watchedFolders];
+  },
+  async removeWatchedFolder(path: string): Promise<string[]> {
+    const key = normalizePathKey(path);
+    watchedFolders = watchedFolders.filter((folder) => normalizePathKey(folder) !== key);
+    tools = tools.filter(
+      (tool) =>
+        !(
+          tool.source === 'watched' &&
+          normalizePathKey(tool.dir).startsWith(`${key}/`)
+        ),
+    );
+    emitWorkspace();
+    return [...watchedFolders];
+  },
+  async inspectBatchFolder(path: string): Promise<BatchInspection> {
+    const rootPath = cleanPath(path);
+    if (!rootPath || /missing|inexistente/i.test(rootPath)) {
+      return { rootPath, exists: false, candidates: [], skippedExisting: 0 };
+    }
+    const existingDirs = new Set(tools.map((tool) => normalizePathKey(tool.dir)));
+    const candidateDirs = [
+      `${rootPath}/ferramenta-alpha`,
+      `${rootPath}/skill-beta`,
+      `${rootPath}/util-gamma`,
+    ];
+    const candidates: FolderInspection[] = [];
+    let skippedExisting = 0;
+    for (const dir of candidateDirs) {
+      if (existingDirs.has(normalizePathKey(dir))) {
+        skippedExisting += 1;
+      } else {
+        candidates.push(buildFolderInspection(dir));
+      }
+    }
+    return { rootPath, exists: true, candidates, skippedExisting };
+  },
+  async addToolsBatch(inputs: AddToolInput[]): Promise<Tool[]> {
+    const seenIds = new Set(tools.map((tool) => tool.id));
+    const created: Tool[] = [];
+    for (const input of inputs) {
+      const id = input.card.id.trim();
+      if (!isValidToolId(id)) {
+        throw { code: 'schema_error', message: `Id inválido (${id}): use kebab-case (2–64 caracteres).` };
+      }
+      if (seenIds.has(id)) {
+        throw { code: 'duplicate_id', message: `Já existe uma ferramenta com id "${id}".` };
+      }
+      seenIds.add(id);
+      const source: ToolSource = input.useInternalManifest ? 'internal' : 'external';
+      created.push(buildTool({ ...input.card, id }, cleanPath(input.path), source, true));
+    }
+    tools = [...tools, ...created];
+    emitWorkspace();
+    emitOrganization();
+    return created.map((tool) => clone(tool));
+  },
+  async relocateTool(toolId: string, newPath: string): Promise<Tool> {
+    const index = tools.findIndex((tool) => tool.id === toolId);
+    if (index < 0) {
+      throw { code: 'not_found', message: 'Ferramenta não encontrada.' };
+    }
+    const clean = cleanPath(newPath);
+    if (!clean || /missing|inexistente/i.test(clean)) {
+      throw { code: 'cwd_invalid', message: 'Pasta de destino não encontrada.' };
+    }
+    const existing = tools[index];
+    const updated: Tool = {
+      ...clone(existing),
+      dir: clean,
+      pathExists: true,
+      warnings: existing.warnings.filter((issue) => issue.code !== 'missing_path'),
+    };
+    tools = tools.map((tool, idx) => (idx === index ? updated : tool));
+    emitWorkspace();
+    return clone(updated);
+  },
+  async openPathFolder(path: string): Promise<void> {
+    const clean = cleanPath(path);
+    if (!clean || /missing|inexistente/i.test(clean)) {
+      throw { code: 'cwd_invalid', message: 'Pasta não encontrada.' };
+    }
+  },
+  async pickSaveFile(defaultName?: string): Promise<string | null> {
+    const name = defaultName?.trim() || 'jysnexus-backup.json';
+    return `C:/Users/JysNexus/Backups/${name}`;
+  },
+  async pickOpenFile(): Promise<string | null> {
+    return DEFAULT_BACKUP_PATH;
+  },
+  async exportBackup(path: string): Promise<BackupSummary> {
+    const clean = cleanPath(path);
+    if (!clean) {
+      throw { code: 'invalid_args', message: 'Informe o caminho do arquivo de backup.' };
+    }
+    const exportedPrefs: Record<string, string> = {};
+    for (const key of ['shortcut.editor.argv', 'shortcut.terminal.argv', 'sidebar.collapsed']) {
+      if (key in preferences) exportedPrefs[key] = preferences[key];
+    }
+    const payload: MockBackupPayload = {
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      appVersion: '0.2.0',
+      catalogEntries: tools
+        .filter((tool) => tool.source !== 'workspace')
+        .map((tool) => ({ path: tool.dir, card: clone(tool.card), source: tool.source })),
+      watchedFolders: [...watchedFolders],
+      collections: collections.map((collection) => ({ ...collection })),
+      orgEntries: [...orgEntries.entries()].map(([id, entry]) => [id, clone(entry)]),
+      preferences: exportedPrefs,
+    };
+    backups.set(normalizePathKey(clean), payload);
+    const summary = summarizeBackup(payload);
+    return { ...summary, conflictingToolIds: [] };
+  },
+  async inspectBackup(path: string): Promise<BackupSummary> {
+    const payload = resolveBackupPayload(path);
+    return summarizeBackup(payload);
+  },
+  async importBackup(path: string, mode: BackupImportMode): Promise<BackupImportResult> {
+    const payload = resolveBackupPayload(path);
+    const warnings: string[] = [];
+    let addedTools = 0;
+    let skippedTools = 0;
+    let addedWatchedFolders = 0;
+    let mergedCollections = 0;
+
+    if (mode === 'replace') {
+      const workspaceTools = tools.filter((tool) => tool.source === 'workspace');
+      const restored = payload.catalogEntries.map((entry) =>
+        buildTool(
+          entry.card,
+          entry.path,
+          entry.source === 'internal' ? 'internal' : 'external',
+          !/missing|inexistente/i.test(entry.path),
+        ),
+      );
+      tools = [...workspaceTools, ...restored];
+      addedTools = restored.length;
+
+      watchedFolders = payload.watchedFolders.slice(0, MAX_WATCHED_FOLDERS);
+      addedWatchedFolders = watchedFolders.length;
+      if (payload.watchedFolders.length > MAX_WATCHED_FOLDERS) {
+        warnings.push(`Apenas ${MAX_WATCHED_FOLDERS} pastas vigiadas foram importadas.`);
+      }
+
+      collections = payload.collections.map((collection) => ({ ...collection }));
+      mergedCollections = collections.length;
+      orgEntries.clear();
+      for (const [id, entry] of payload.orgEntries) {
+        orgEntries.set(id, clone(entry));
+      }
+      for (const key of ['shortcut.editor.argv', 'shortcut.terminal.argv', 'sidebar.collapsed']) {
+        if (key in payload.preferences) preferences[key] = payload.preferences[key];
+        else delete preferences[key];
+      }
+    } else {
+      const existingIds = new Set(tools.map((tool) => tool.id));
+      for (const entry of payload.catalogEntries) {
+        if (existingIds.has(entry.card.id)) {
+          skippedTools += 1;
+          continue;
+        }
+        existingIds.add(entry.card.id);
+        tools = [
+          ...tools,
+          buildTool(
+            entry.card,
+            entry.path,
+            entry.source === 'internal' ? 'internal' : 'external',
+            !/missing|inexistente/i.test(entry.path),
+          ),
+        ];
+        addedTools += 1;
+      }
+
+      const existingFolders = new Set(watchedFolders.map(normalizePathKey));
+      for (const folder of payload.watchedFolders) {
+        const key = normalizePathKey(folder);
+        if (existingFolders.has(key)) continue;
+        if (watchedFolders.length >= MAX_WATCHED_FOLDERS) {
+          warnings.push(`Limite de ${MAX_WATCHED_FOLDERS} pastas vigiadas atingido; excedentes ignoradas.`);
+          break;
+        }
+        existingFolders.add(key);
+        watchedFolders = [...watchedFolders, cleanPath(folder)];
+        addedWatchedFolders += 1;
+      }
+
+      const existingCollections = new Set(collections.map((collection) => collection.id));
+      for (const collection of payload.collections) {
+        if (!existingCollections.has(collection.id)) {
+          existingCollections.add(collection.id);
+          collections = [...collections, { ...collection }];
+          mergedCollections += 1;
+        }
+      }
+      for (const [id, entry] of payload.orgEntries) {
+        if (!orgEntries.has(id)) {
+          orgEntries.set(id, clone(entry));
+        }
+      }
+      for (const [key, value] of Object.entries(payload.preferences)) {
+        if (!(key in preferences)) preferences[key] = value;
+      }
+    }
+
+    emitWorkspace();
+    emitOrganization();
+    return {
+      addedTools,
+      skippedTools,
+      addedWatchedFolders,
+      mergedCollections,
+      warnings,
+    };
   },
 };
 
@@ -812,7 +1448,8 @@ const mockEvents = {
 export { mockApi, mockEvents };
 
 export function resetMock(): void {
-  if (mockRunTimer) clearTimeout(mockRunTimer);
+  for (const timer of mockRunTimers.values()) clearTimeout(timer);
+  mockRunTimers.clear();
   tools = examples.map((tool) => clone(tool));
   runSeq = 0;
   logSeq = 0;
@@ -823,5 +1460,9 @@ export function resetMock(): void {
   collections = [];
   orgEntries.clear();
   recentTools = [];
+  watchedFolders = [];
+  backups.clear();
   for (const key of Object.keys(preferences)) delete preferences[key];
 }
+
+export const resetMockState = resetMock;

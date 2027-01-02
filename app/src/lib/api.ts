@@ -14,9 +14,9 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 export type UserType = 'human' | 'agent';
 export type ToolType = 'app' | 'cli' | 'mcp' | 'skill' | 'other';
 export type ToolStatus = 'idea' | 'development' | 'ready' | 'archived';
-export type ToolSource = 'workspace' | 'internal' | 'external';
+export type ToolSource = 'workspace' | 'watched' | 'internal' | 'external';
 export type ActionKind = 'open' | 'run' | 'install';
-export type AgentId = 'opencode' | 'copilot';
+export type AgentId = 'opencode' | 'copilot' | 'cursor' | 'claude' | 'agents';
 export type IntegrationKind = 'mcp' | 'skill';
 
 export interface OpenAction {
@@ -146,6 +146,7 @@ export interface ResolvedCommand {
 export interface RunActionRequest {
   toolId: string;
   action: ActionKind;
+  argsOverride?: string[] | null;
 }
 
 export type RunStatus = 'running' | 'exited' | 'failed' | 'stopped' | 'interrupted';
@@ -182,6 +183,70 @@ export interface ActivationStatus {
   targetPath?: string | null;
   entryKey?: string | null;
   snippet?: string | null;
+}
+
+export interface OfficialCategory {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export interface OfficialCatalogItem {
+  relativePath: string;
+  category: string;
+  featured: boolean;
+  card: ToolCard;
+  installed: boolean;
+  installedDir?: string | null;
+}
+
+export interface OfficialCatalogView {
+  available: boolean;
+  rootDir?: string | null;
+  categories: OfficialCategory[];
+  items: OfficialCatalogItem[];
+  error?: string | null;
+}
+
+export interface InstallOfficialToolInput {
+  toolId: string;
+  targetParentDir?: string | null;
+}
+
+export interface ToolActivationSummary {
+  toolId: string;
+  toolName: string;
+  type: ToolType;
+  inCatalog: boolean;
+  activations: ActivationStatus[];
+}
+
+export interface BatchInspection {
+  rootPath: string;
+  exists: boolean;
+  candidates: FolderInspection[];
+  skippedExisting: number;
+}
+
+export type BackupImportMode = 'merge' | 'replace';
+
+export interface BackupSummary {
+  exportedAt?: string | null;
+  appVersion?: string | null;
+  catalogEntries: number;
+  watchedFolders: number;
+  collections: number;
+  organizedTools: number;
+  missingPathsOnHost: number;
+  conflictingToolIds: string[];
+}
+
+export interface BackupImportResult {
+  addedTools: number;
+  skippedTools: number;
+  addedWatchedFolders: number;
+  mergedCollections: number;
+  warnings: string[];
 }
 
 export type PreferenceMap = Record<string, string>;
@@ -453,6 +518,74 @@ export const api = {
 
   installUpdate(): Promise<void> {
     return invoke<void>('install_update');
+  },
+
+  // Catálogo oficial (v0.2.0)
+  listOfficialCatalog(): Promise<OfficialCatalogView> {
+    return invoke<OfficialCatalogView>('list_official_catalog');
+  },
+
+  installOfficialTool(input: InstallOfficialToolInput): Promise<Tool> {
+    return invoke<Tool>('install_official_tool', { input });
+  },
+
+  // Visão global de ativações e histórico de execuções
+  listAllActivations(): Promise<ToolActivationSummary[]> {
+    return invoke<ToolActivationSummary[]>('list_all_activations');
+  },
+
+  listToolRuns(toolId: string, limit?: number): Promise<RunRecord[]> {
+    return invoke<RunRecord[]>('list_tool_runs', { toolId, limit });
+  },
+
+  // Pastas vigiadas, importação em lote e diagnóstico
+  listWatchedFolders(): Promise<string[]> {
+    return invoke<string[]>('list_watched_folders');
+  },
+
+  addWatchedFolder(path: string): Promise<string[]> {
+    return invoke<string[]>('add_watched_folder', { path });
+  },
+
+  removeWatchedFolder(path: string): Promise<string[]> {
+    return invoke<string[]>('remove_watched_folder', { path });
+  },
+
+  inspectBatchFolder(path: string): Promise<BatchInspection> {
+    return invoke<BatchInspection>('inspect_batch_folder', { path });
+  },
+
+  addToolsBatch(inputs: AddToolInput[]): Promise<Tool[]> {
+    return invoke<Tool[]>('add_tools_batch', { inputs });
+  },
+
+  relocateTool(toolId: string, newPath: string): Promise<Tool> {
+    return invoke<Tool>('relocate_tool', { toolId, newPath });
+  },
+
+  openPathFolder(path: string): Promise<void> {
+    return invoke<void>('open_path_folder', { path });
+  },
+
+  // Arquivos nativos e backup/portabilidade
+  pickSaveFile(defaultName?: string): Promise<string | null> {
+    return invoke<string | null>('pick_save_file', { defaultName });
+  },
+
+  pickOpenFile(): Promise<string | null> {
+    return invoke<string | null>('pick_open_file');
+  },
+
+  exportBackup(path: string): Promise<BackupSummary> {
+    return invoke<BackupSummary>('export_backup', { path });
+  },
+
+  inspectBackup(path: string): Promise<BackupSummary> {
+    return invoke<BackupSummary>('inspect_backup', { path });
+  },
+
+  importBackup(path: string, mode: BackupImportMode): Promise<BackupImportResult> {
+    return invoke<BackupImportResult>('import_backup', { path, mode });
   },
 };
 

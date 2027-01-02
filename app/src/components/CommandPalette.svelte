@@ -1,10 +1,26 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { ArrowDownToLine, ArrowUpRight, RotateCw, Search, Wrench } from 'lucide-svelte';
+  import {
+    ArrowDownToLine,
+    ArrowUpRight,
+    FolderPlus,
+    Package,
+    Plug,
+    RotateCw,
+    Search,
+    Settings,
+    Wrench,
+  } from 'lucide-svelte';
   import type { OrganizationView, SearchHit, Tool } from '../lib/api';
   import { normalizeText, searchableToolText, toolTypeLabels, trapFocus } from '../lib/presentation';
 
-  type Action = { id: string; title: string; detail: string; run: () => void; icon: 'rescan' | 'new' | 'problems' | 'update' };
+  type Action = {
+    id: string;
+    title: string;
+    detail: string;
+    run: () => void;
+    icon: 'rescan' | 'new' | 'problems' | 'update' | 'store' | 'integrations' | 'batch' | 'prefs';
+  };
   let {
     tools,
     organization,
@@ -183,7 +199,16 @@
           aria-selected={activeIndex === toolResults.length + index}
           onclick={() => chooseAndClose(toolResults.length + index)}
         >
-          <span class="result-mark">{#if action.icon === 'rescan'}<RotateCw size={15} />{:else if action.icon === 'new'}<Wrench size={15} />{:else if action.icon === 'update'}<ArrowDownToLine size={15} />{:else}<ArrowUpRight size={15} />{/if}</span>
+          <span class="result-mark">
+            {#if action.icon === 'rescan'}<RotateCw size={15} />
+            {:else if action.icon === 'new'}<Wrench size={15} />
+            {:else if action.icon === 'update'}<ArrowDownToLine size={15} />
+            {:else if action.icon === 'store'}<Package size={15} />
+            {:else if action.icon === 'integrations'}<Plug size={15} />
+            {:else if action.icon === 'batch'}<FolderPlus size={15} />
+            {:else if action.icon === 'prefs'}<Settings size={15} />
+            {:else}<ArrowUpRight size={15} />{/if}
+          </span>
           <span class="result-copy"><strong>{action.title}</strong><small>{action.detail}</small></span>
           <ArrowUpRight size={14} aria-hidden="true" />
         </button>
@@ -199,9 +224,9 @@
   .palette { position: relative; width: min(100%, 680px); max-height: min(70vh, 620px); margin: 0; padding: 0; overflow: hidden; border: 1px solid rgba(87,95,120,.75); border-radius: 16px; background: rgba(19,22,32,.98); color: var(--color-text); box-shadow: 0 28px 80px rgba(0,0,0,.6), 0 0 0 1px rgba(139,92,246,.06); }
   .palette-search { display: flex; align-items: center; gap: 12px; height: 68px; padding: 0 21px; color: var(--color-accent-hover); border-bottom: 1px solid var(--color-border); }
   input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--color-text); font-size: 17px; }
-  input::placeholder { color: var(--color-text-faint); }
-  kbd { padding: 3px 6px; border: 1px solid var(--color-border); border-radius: 5px; color: var(--color-text-faint); font-size: 10px; }
-  .palette-options { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 38px; padding: 7px 19px; border-bottom: 1px solid var(--color-border); color: var(--color-text-faint); font-size: 11px; }
+  input::placeholder { color: var(--color-text-muted); }
+  kbd { padding: 3px 6px; border: 1px solid var(--color-border); border-radius: 5px; color: var(--color-text-muted); font-size: 10px; }
+  .palette-options { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 38px; padding: 7px 19px; border-bottom: 1px solid var(--color-border); color: var(--color-text-muted); font-size: 11px; }
   .include-archived { display: inline-flex; align-items: center; gap: 6px; }
   .include-archived input { flex: 0 0 auto; accent-color: var(--color-accent); }
   .results { max-height: calc(min(70vh, 620px) - 148px); overflow: auto; padding: 10px; }
@@ -210,11 +235,11 @@
   .result-mark { display: grid; place-items: center; width: 36px; height: 36px; flex: 0 0 auto; border: 1px solid rgba(139,92,246,.1); border-radius: 10px; background: var(--color-accent-soft); color: var(--color-accent-hover); }
   .result-copy { display: grid; min-width: 0; flex: 1; gap: 2px; }
   .result-copy strong { font-size: 13px; font-weight: 600; }
-  .result-copy small { overflow: hidden; color: var(--color-text-faint); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-  .result-kind { max-width: 130px; overflow: hidden; text-overflow: ellipsis; color: var(--color-text-faint); font-size: 10px; white-space: nowrap; }
+  .result-copy small { overflow: hidden; color: var(--color-text-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+  .result-kind { max-width: 130px; overflow: hidden; text-overflow: ellipsis; color: var(--color-text-muted); font-size: 10px; white-space: nowrap; }
   .result-kind[data-origin='tag'], .result-kind[data-origin='page'], .result-kind[data-origin='docs'] { color: var(--color-accent-hover); }
   .no-results { padding: 36px 14px; color: var(--color-text-muted); text-align: center; }
-  .palette-footer { display: flex; justify-content: flex-end; min-height: 39px; gap: 15px; padding: 9px 17px; border-top: 1px solid var(--color-border); background: rgba(15,17,23,.38); color: var(--color-text-faint); font-size: 10px; }
+  .palette-footer { display: flex; justify-content: flex-end; min-height: 39px; gap: 15px; padding: 9px 17px; border-top: 1px solid var(--color-border); background: rgba(15,17,23,.38); color: var(--color-text-muted); font-size: 10px; }
   .palette-footer span { display: inline-flex; align-items: center; gap: 5px; }
   @media (max-width: 560px) {
     .palette-backdrop { align-items: flex-start; padding: 32px 10px 10px; }
