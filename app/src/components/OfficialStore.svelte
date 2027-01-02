@@ -37,6 +37,7 @@
   let selectedCategory = $state('all');
 
   let installModalItem = $state<OfficialCatalogItem | null>(null);
+  let updateModalItem = $state<OfficialCatalogItem | null>(null);
   let customParentDir = $state<string | null>(null);
   let installing = $state(false);
   let installError = $state('');
@@ -100,6 +101,34 @@
     installModalItem = null;
     customParentDir = null;
     installError = '';
+  }
+
+  function openUpdateModal(item: OfficialCatalogItem): void {
+    updateModalItem = item;
+    installError = '';
+  }
+
+  function closeUpdateModal(): void {
+    if (installing) return;
+    updateModalItem = null;
+    installError = '';
+  }
+
+  async function confirmUpdate(): Promise<void> {
+    if (!updateModalItem || installing) return;
+    installing = true;
+    installError = '';
+    try {
+      const updated = await bindings.api.updateOfficialTool(updateModalItem.card.id);
+      updateModalItem = null;
+      await loadCatalog();
+      await onInstalled(updated);
+      onToast(`${updated.name} atualizada para v${updated.version}.`, 'success');
+    } catch (error) {
+      installError = errorMessage(error);
+    } finally {
+      installing = false;
+    }
   }
 
   async function chooseInstallFolder(): Promise<void> {
@@ -218,7 +247,11 @@
                 {#if item.featured}
                   <span class="featured-pill"><Sparkles size={11} aria-hidden="true" /> Destaque</span>
                 {/if}
-                {#if item.installed}
+                {#if item.installed && item.updateAvailable}
+                  <span class="update-pill">
+                    Atualização {item.installedVersion ? `v${item.installedVersion} → ` : ''}v{item.card.version}
+                  </span>
+                {:else if item.installed}
                   <span class="installed-pill"><CheckCircle2 size={11} aria-hidden="true" /> Instalada</span>
                 {/if}
               </div>
@@ -242,7 +275,22 @@
             {/if}
 
             <div class="card-actions">
-              {#if item.installed}
+              {#if item.installed && item.updateAvailable}
+                <button
+                  class="button primary"
+                  type="button"
+                  onclick={() => openUpdateModal(item)}
+                >
+                  <RefreshCw size={14} aria-hidden="true" /> Atualizar para v{item.card.version}
+                </button>
+                <button
+                  class="button secondary"
+                  type="button"
+                  onclick={() => onOpenTool(item.card.id)}
+                >
+                  <ExternalLink size={14} aria-hidden="true" /> Abrir
+                </button>
+              {:else if item.installed}
                 <button
                   class="button secondary"
                   type="button"
@@ -324,6 +372,43 @@
             <LoaderCircle size={14} class="spin" aria-hidden="true" /> Instalando…
           {:else}
             <Download size={14} aria-hidden="true" /> Confirmar instalação
+          {/if}
+        </button>
+      </footer>
+    </div>
+  </ModalFrame>
+{/if}
+
+{#if updateModalItem}
+  <ModalFrame title={`Atualizar ${updateModalItem.card.name}`} closeDisabled={installing} onClose={closeUpdateModal}>
+    <div class="install-modal">
+      <p class="install-lead">
+        Atualizar os arquivos locais de <strong>{updateModalItem.card.name}</strong>
+        {#if updateModalItem.installedVersion && updateModalItem.card.version}
+          de <code>v{updateModalItem.installedVersion}</code> para <code>v{updateModalItem.card.version}</code>
+        {/if}?
+      </p>
+      {#if updateModalItem.installedDir}
+        <div class="dest-box">
+          <div class="dest-head"><span>Pasta instalada</span></div>
+          <code class="dest-path">{updateModalItem.installedDir}</code>
+        </div>
+      {/if}
+      <p class="install-note">
+        A atualização substitui os arquivos com backup temporário e rollback automático em caso de erro, sem criar <code>jys.json</code> na pasta.
+      </p>
+      {#if installError}
+        <p class="form-error" role="alert">{installError}</p>
+      {/if}
+      <footer class="form-actions">
+        <button class="button secondary" type="button" onclick={closeUpdateModal} disabled={installing}>
+          Cancelar
+        </button>
+        <button class="button primary" type="button" onclick={() => void confirmUpdate()} disabled={installing}>
+          {#if installing}
+            <LoaderCircle size={14} class="spin" aria-hidden="true" /> Atualizando…
+          {:else}
+            <RefreshCw size={14} aria-hidden="true" /> Confirmar atualização
           {/if}
         </button>
       </footer>
@@ -499,7 +584,8 @@
 
   .type-pill,
   .featured-pill,
-  .installed-pill {
+  .installed-pill,
+  .update-pill {
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -522,6 +608,11 @@
   .installed-pill {
     background: var(--color-success-soft);
     color: var(--color-success);
+  }
+
+  .update-pill {
+    background: var(--color-info-soft);
+    color: var(--color-info);
   }
 
   .store-card h3 {

@@ -28,7 +28,7 @@ fn record(id: &str, tool_id: &str, started_at: &str) -> RunRecord {
 fn constantes_de_retencao_e_versao() {
     assert_eq!(DEFAULT_MAX_RUNS, 200);
     assert_eq!(DEFAULT_MAX_AGE_DAYS, 30);
-    assert_eq!(SCHEMA_VERSION, 3);
+    assert_eq!(SCHEMA_VERSION, 4);
 }
 
 #[test]

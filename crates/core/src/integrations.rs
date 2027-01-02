@@ -278,6 +278,109 @@ pub fn remove_skill(
     status_from_context(store, &ctx, tool)
 }
 
+/// Remove uma integração órfã (ferramenta já removida do catálogo) usando o registro exato
+/// do ledger SQLite, preservando todas as garantias de segurança (fingerprint e rollback).
+pub fn remove_orphan_integration(
+    store: &Store,
+    tool_id: &str,
+    agent: Agent,
+    kind: IntegrationKind,
+    target_path: &str,
+) -> Result<()> {
+    let Some(record) = store.get_integration_for_target(agent, kind, tool_id, target_path)? else {
+        return Err(CoreError::IntegrationConflict(format!(
+            "registro órfão não encontrado no ledger para {tool_id} em {target_path}"
+        )));
+    };
+    let path = PathBuf::from(&record.target_path);
+
+    match kind {
+        IntegrationKind::Mcp => {
+            let segments = mcp_segments_from_entry_key(agent, &record.entry_key).ok_or_else(|| {
+                CoreError::IntegrationConflict(format!(
+                    "chave de entrada MCP inválida no ledger: {:?}",
+                    record.entry_key
+                ))
+            })?;
+            let Some(file) = read_config_file(&path)? else {
+                store.delete_integration_for_target(agent, kind, tool_id, &record.target_path)?;
+                return Ok(());
+            };
+            let original_text = file.text.clone();
+            let root = parse_root(&original_text)?;
+            let Some(current_ast) = ast_get(&root, &segments) else {
+                store.delete_integration_for_target(agent, kind, tool_id, &record.target_path)?;
+                return Ok(());
+            };
+            let current = ast_to_json(current_ast)?;
+            let current_fp = fingerprint_json(&current);
+            if record.installed_fingerprint != current_fp {
+                return Err(CoreError::IntegrationConflict(format!(
+                    "a entrada {:?} em {} foi modificada após a instalação; nada foi alterado",
+                    record.entry_key,
+                    path.display()
+                )));
+            }
+            let (edited, removed) = jsonc_remove(&original_text, &segments)?;
+            if removed {
+                write_config_file(&path, &edited, file.bom, file.unix_mode)?;
+            }
+            if let Err(err) =
+                store.delete_integration_for_target(agent, kind, tool_id, &record.target_path)
+            {
+                if removed {
+                    let _ = write_config_file(&path, &original_text, file.bom, file.unix_mode);
+                }
+                return Err(err);
+            }
+            Ok(())
+        }
+        IntegrationKind::Skill => match inspect_link(&path)? {
+            LinkInspect::Missing => {
+                store.delete_integration_for_target(agent, kind, tool_id, &record.target_path)?;
+                Ok(())
+            }
+            LinkInspect::Link {
+                target,
+                fingerprint,
+            } => {
+                if record.installed_fingerprint != fingerprint {
+                    return Err(CoreError::IntegrationConflict(format!(
+                        "o link {} foi modificado após a instalação; nada foi alterado",
+                        path.display()
+                    )));
+                }
+                remove_dir_link(&path)?;
+                if let Err(err) =
+                    store.delete_integration_for_target(agent, kind, tool_id, &record.target_path)
+                {
+                    let _ = create_dir_link(&target, &path);
+                    return Err(err);
+                }
+                Ok(())
+            }
+            LinkInspect::Other => Err(CoreError::IntegrationConflict(format!(
+                "o caminho {} não é um link criado pelo JysNexus; nada foi alterado",
+                path.display()
+            ))),
+        },
+    }
+}
+
+fn mcp_segments_from_entry_key(agent: Agent, entry_key: &str) -> Option<Vec<String>> {
+    match agent {
+        Agent::Opencode => entry_key
+            .strip_prefix("mcp.servers.")
+            .filter(|name| !name.is_empty())
+            .map(|name| vec!["mcp".to_string(), "servers".to_string(), name.to_string()]),
+        Agent::Copilot | Agent::Cursor => entry_key
+            .strip_prefix("mcpServers.")
+            .filter(|name| !name.is_empty())
+            .map(|name| vec!["mcpServers".to_string(), name.to_string()]),
+        Agent::Claude | Agent::Agents => None,
+    }
+}
+
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
@@ -589,7 +692,8 @@ fn inspect_mcp_status(
         return Ok(());
     };
     let path = PathBuf::from(target_path);
-    let ledger = store.get_integration(ctx.agent, IntegrationKind::Mcp, &tool.id)?;
+    let ledger =
+        store.get_integration_for_target(ctx.agent, IntegrationKind::Mcp, &tool.id, target_path)?;
     let matching_ledger = ledger
         .as_ref()
         .filter(|rec| record_matches(rec, target_path, entry_key));
@@ -688,7 +792,12 @@ fn inspect_skill_status(
     let (Some(target_path), Some(entry_key)) = (&ctx.target_path, &ctx.entry_key) else {
         return Ok(());
     };
-    let ledger = store.get_integration(ctx.agent, IntegrationKind::Skill, &tool.id)?;
+    let ledger = store.get_integration_for_target(
+        ctx.agent,
+        IntegrationKind::Skill,
+        &tool.id,
+        target_path,
+    )?;
     let matching_ledger = ledger
         .as_ref()
         .filter(|rec| record_matches(rec, target_path, entry_key));
@@ -796,7 +905,7 @@ fn enable_mcp(
 ) -> Result<()> {
     let target_path = path_string(path);
     let desired_fp = fingerprint_json(desired);
-    let ledger = store.get_integration(agent, IntegrationKind::Mcp, &tool.id)?;
+    let ledger = store.get_integration_for_target(agent, IntegrationKind::Mcp, &tool.id, &target_path)?;
     let (original_text, existed, bom, unix_mode) = load_config_for_edit(path)?;
     let root = parse_root(&original_text)?;
 
@@ -874,14 +983,14 @@ fn disable_mcp(
     segments: &[String],
 ) -> Result<()> {
     let target_path = path_string(path);
-    let ledger = store.get_integration(agent, IntegrationKind::Mcp, &tool.id)?;
+    let ledger = store.get_integration_for_target(agent, IntegrationKind::Mcp, &tool.id, &target_path)?;
     let ledger_matches = ledger
         .as_ref()
         .is_some_and(|rec| record_matches(rec, &target_path, entry_key));
 
     let Some(file) = read_config_file(path)? else {
         if ledger_matches {
-            store.delete_integration(agent, IntegrationKind::Mcp, &tool.id)?;
+            store.delete_integration_for_target(agent, IntegrationKind::Mcp, &tool.id, &target_path)?;
         }
         return Ok(());
     };
@@ -889,7 +998,7 @@ fn disable_mcp(
     let root = parse_root(&original_text)?;
     let Some(current_ast) = ast_get(&root, segments) else {
         if ledger_matches {
-            store.delete_integration(agent, IntegrationKind::Mcp, &tool.id)?;
+            store.delete_integration_for_target(agent, IntegrationKind::Mcp, &tool.id, &target_path)?;
         }
         return Ok(());
     };
@@ -915,7 +1024,9 @@ fn disable_mcp(
     if removed {
         write_config_file(path, &edited, file.bom, file.unix_mode)?;
     }
-    if let Err(err) = store.delete_integration(agent, IntegrationKind::Mcp, &tool.id) {
+    if let Err(err) =
+        store.delete_integration_for_target(agent, IntegrationKind::Mcp, &tool.id, &target_path)
+    {
         if removed {
             let _ = write_config_file(path, &original_text, file.bom, file.unix_mode);
         }
@@ -980,7 +1091,8 @@ fn enable_skill(
     target_path: &str,
     rel_key: &str,
 ) -> Result<()> {
-    let ledger = store.get_integration(agent, IntegrationKind::Skill, &tool.id)?;
+    let ledger =
+        store.get_integration_for_target(agent, IntegrationKind::Skill, &tool.id, target_path)?;
     match inspect_link(link_path)? {
         LinkInspect::Missing => {
             create_dir_link(target_dir, link_path)?;
@@ -1069,14 +1181,20 @@ fn disable_skill(
     target_path: &str,
     rel_key: &str,
 ) -> Result<()> {
-    let ledger = store.get_integration(agent, IntegrationKind::Skill, &tool.id)?;
+    let ledger =
+        store.get_integration_for_target(agent, IntegrationKind::Skill, &tool.id, target_path)?;
     let matching = ledger
         .as_ref()
         .filter(|rec| record_matches(rec, target_path, rel_key));
     match inspect_link(link_path)? {
         LinkInspect::Missing => {
             if matching.is_some() {
-                store.delete_integration(agent, IntegrationKind::Skill, &tool.id)?;
+                store.delete_integration_for_target(
+                    agent,
+                    IntegrationKind::Skill,
+                    &tool.id,
+                    target_path,
+                )?;
             }
             Ok(())
         }
@@ -1097,7 +1215,12 @@ fn disable_skill(
                 )));
             }
             remove_dir_link(link_path)?;
-            if let Err(err) = store.delete_integration(agent, IntegrationKind::Skill, &tool.id) {
+            if let Err(err) = store.delete_integration_for_target(
+                agent,
+                IntegrationKind::Skill,
+                &tool.id,
+                target_path,
+            ) {
                 let _ = create_dir_link(&target, link_path);
                 return Err(err);
             }

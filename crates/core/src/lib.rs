@@ -30,6 +30,11 @@ use tokio::sync::broadcast;
 
 /// Debounce padrão do watcher de `tools/` e da organização.
 pub const WATCH_DEBOUNCE: Duration = Duration::from_millis(250);
+/// Preferência que guarda a pasta de projeto ativa para integrações MCP/Skill.
+pub const PREF_INTEGRATION_WORKSPACE: &str = "integration.workspace_dir";
+/// Preferência JSON com o histórico recente de projetos de integração.
+pub const PREF_INTEGRATION_RECENT_WORKSPACES: &str = "integration.recent_workspaces";
+const MAX_RECENT_INTEGRATION_WORKSPACES: usize = 8;
 
 /// Fachada principal do core. Barata de compartilhar (`Arc<Core>`), segura para uso concorrente.
 pub struct Core {
@@ -418,6 +423,28 @@ impl Core {
             .into_iter()
             .find(|t| t.id == tool_id)
             .ok_or_else(|| CoreError::ToolNotFound(tool_id))
+    }
+
+    pub async fn update_official_tool(&self, tool_id: &str) -> Result<Tool> {
+        let official_dir = self.config.official_tools_dir.clone();
+        let data_dir = self.config.data_dir.clone();
+        let lock = self.catalog_lock.clone();
+        let id = tool_id.to_string();
+        let id_clone = id.clone();
+
+        tokio::task::spawn_blocking(move || {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            official_store::update_official_tool(official_dir.as_deref(), &data_dir, &id_clone)
+        })
+        .await
+        .map_err(|err| CoreError::Internal(format!("update_official_tool falhou: {err}")))??;
+
+        let updated = self.rescan_and_emit().await?;
+        updated
+            .tools
+            .into_iter()
+            .find(|t| t.id == id)
+            .ok_or_else(|| CoreError::ToolNotFound(id))
     }
 
     pub async fn list_watched_folders(&self) -> Result<Vec<PathBuf>> {
@@ -903,13 +930,106 @@ impl Core {
 
     // --- Integrações MCP e Skill ---
 
-    pub async fn list_all_activations(&self) -> Result<Vec<ToolActivationSummary>> {
-        let snapshot = self.list_tools().await?;
+    fn read_integration_workspace_sync(
+        store: &state::Store,
+        default_workspace: &Path,
+    ) -> Result<IntegrationWorkspaceView> {
+        let raw_current = store
+            .get_preference(PREF_INTEGRATION_WORKSPACE)?
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        let (current, is_custom) = match raw_current {
+            Some(path_str) => (PathBuf::from(path_str), true),
+            None => (default_workspace.to_path_buf(), false),
+        };
+        let exists = current.is_dir();
+        let recent = store
+            .get_preference(PREF_INTEGRATION_RECENT_WORKSPACES)?
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+            .collect();
+        Ok(IntegrationWorkspaceView {
+            current,
+            default_workspace: default_workspace.to_path_buf(),
+            is_custom,
+            exists,
+            recent,
+        })
+    }
+
+    pub async fn integration_workspace(&self) -> Result<IntegrationWorkspaceView> {
         let store = self.store.clone();
-        let workspace_dir = self.config.workspace_dir.clone();
+        let default_ws = self.config.workspace_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            Self::read_integration_workspace_sync(&store, &default_ws)
+        })
+        .await
+        .map_err(|err| CoreError::Internal(format!("integration_workspace falhou: {err}")))?
+    }
+
+    pub async fn set_integration_workspace(
+        &self,
+        path: Option<PathBuf>,
+    ) -> Result<IntegrationWorkspaceView> {
+        let store = self.store.clone();
+        let default_ws = self.config.workspace_dir.clone();
         let lock = self.integrations_lock.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            match path {
+                Some(raw) => {
+                    if !raw.is_dir() {
+                        return Err(CoreError::CwdInvalid(format!(
+                            "pasta de projeto não encontrada: {}",
+                            raw.display()
+                        )));
+                    }
+                    let resolved = dunce::canonicalize(&raw).map_err(|err| {
+                        CoreError::CwdInvalid(format!(
+                            "pasta de projeto inacessível ({}): {err}",
+                            raw.display()
+                        ))
+                    })?;
+                    let resolved_str = resolved.to_string_lossy().into_owned();
+                    store.set_preference(PREF_INTEGRATION_WORKSPACE, &resolved_str)?;
+
+                    let mut recent = store
+                        .get_preference(PREF_INTEGRATION_RECENT_WORKSPACES)?
+                        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+                        .unwrap_or_default();
+                    recent.retain(|item| {
+                        if cfg!(windows) {
+                            !item.eq_ignore_ascii_case(&resolved_str)
+                        } else {
+                            item != &resolved_str
+                        }
+                    });
+                    recent.insert(0, resolved_str);
+                    recent.truncate(MAX_RECENT_INTEGRATION_WORKSPACES);
+                    let json = serde_json::to_string(&recent)?;
+                    store.set_preference(PREF_INTEGRATION_RECENT_WORKSPACES, &json)?;
+                }
+                None => {
+                    store.set_preference(PREF_INTEGRATION_WORKSPACE, "")?;
+                }
+            }
+            Self::read_integration_workspace_sync(&store, &default_ws)
+        })
+        .await
+        .map_err(|err| CoreError::Internal(format!("set_integration_workspace falhou: {err}")))?
+    }
+
+    pub async fn list_all_activations(&self) -> Result<Vec<ToolActivationSummary>> {
+        let snapshot = self.list_tools().await?;
+        let store = self.store.clone();
+        let default_ws = self.config.workspace_dir.clone();
+        let lock = self.integrations_lock.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let workspace_dir = Self::read_integration_workspace_sync(&store, &default_ws)?.current;
             integrations::list_all_activations(&store, &workspace_dir, &snapshot.tools)
         })
         .await
@@ -919,10 +1039,11 @@ impl Core {
     pub async fn list_activations(&self, tool_id: &str) -> Result<Vec<ActivationStatus>> {
         let tool = self.ensure_tool(tool_id).await?;
         let store = self.store.clone();
-        let workspace_dir = self.config.workspace_dir.clone();
+        let default_ws = self.config.workspace_dir.clone();
         let lock = self.integrations_lock.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let workspace_dir = Self::read_integration_workspace_sync(&store, &default_ws)?.current;
             integrations::list_activations(&store, &workspace_dir, &tool)
         })
         .await
@@ -932,10 +1053,11 @@ impl Core {
     pub async fn apply_mcp_config(&self, tool_id: &str, agent: Agent) -> Result<ActivationStatus> {
         let tool = self.ensure_tool(tool_id).await?;
         let store = self.store.clone();
-        let workspace_dir = self.config.workspace_dir.clone();
+        let default_ws = self.config.workspace_dir.clone();
         let lock = self.integrations_lock.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let workspace_dir = Self::read_integration_workspace_sync(&store, &default_ws)?.current;
             integrations::apply_mcp_config(&store, &workspace_dir, &tool, agent)
         })
         .await
@@ -945,10 +1067,11 @@ impl Core {
     pub async fn remove_mcp_config(&self, tool_id: &str, agent: Agent) -> Result<ActivationStatus> {
         let tool = self.ensure_tool(tool_id).await?;
         let store = self.store.clone();
-        let workspace_dir = self.config.workspace_dir.clone();
+        let default_ws = self.config.workspace_dir.clone();
         let lock = self.integrations_lock.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let workspace_dir = Self::read_integration_workspace_sync(&store, &default_ws)?.current;
             integrations::remove_mcp_config(&store, &workspace_dir, &tool, agent)
         })
         .await
@@ -958,10 +1081,11 @@ impl Core {
     pub async fn install_skill(&self, tool_id: &str, agent: Agent) -> Result<ActivationStatus> {
         let tool = self.ensure_tool(tool_id).await?;
         let store = self.store.clone();
-        let workspace_dir = self.config.workspace_dir.clone();
+        let default_ws = self.config.workspace_dir.clone();
         let lock = self.integrations_lock.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let workspace_dir = Self::read_integration_workspace_sync(&store, &default_ws)?.current;
             integrations::install_skill(&store, &workspace_dir, &tool, agent)
         })
         .await
@@ -983,14 +1107,35 @@ impl Core {
     pub async fn remove_skill(&self, tool_id: &str, agent: Agent) -> Result<ActivationStatus> {
         let tool = self.ensure_tool(tool_id).await?;
         let store = self.store.clone();
-        let workspace_dir = self.config.workspace_dir.clone();
+        let default_ws = self.config.workspace_dir.clone();
         let lock = self.integrations_lock.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let workspace_dir = Self::read_integration_workspace_sync(&store, &default_ws)?.current;
             integrations::remove_skill(&store, &workspace_dir, &tool, agent)
         })
         .await
         .map_err(|err| CoreError::Internal(format!("remove_skill falhou: {err}")))?
+    }
+
+    pub async fn remove_orphan_integration(
+        &self,
+        input: RemoveOrphanIntegrationInput,
+    ) -> Result<()> {
+        let store = self.store.clone();
+        let lock = self.integrations_lock.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            integrations::remove_orphan_integration(
+                &store,
+                &input.tool_id,
+                input.agent,
+                input.kind,
+                &input.target_path,
+            )
+        })
+        .await
+        .map_err(|err| CoreError::Internal(format!("remove_orphan_integration falhou: {err}")))?
     }
 
     // --- Atalhos e caminhos ---

@@ -26,6 +26,7 @@
     ActivationStatus,
     AgentId,
     DocSource,
+    IntegrationWorkspaceView,
     LogEntry,
     OrganizationView,
     RunRecord,
@@ -140,9 +141,12 @@
 
   // Integrações MCP e Skill
   let activationList = $state<ActivationStatus[]>([]);
+  let integrationWorkspace = $state<IntegrationWorkspaceView | null>(null);
+  let workspaceBusy = $state(false);
   let activationLoading = $state(false);
   let actionBusy = $state(false);
   let copiedMcp = $state(false);
+  let deactivateOnRemove = $state(false);
 
   // Controle de sequência para respostas assíncronas
   let docSeq = 0;
@@ -207,6 +211,9 @@
   );
   const skillAgentRows = $derived(
     agentValues.map((agent) => ({ agent, status: activationFor(agent, 'skill') })),
+  );
+  const activeIntegrations = $derived(
+    activationList.filter((item) => item.state === 'active'),
   );
 
   const resolvedRunPreview = $derived.by(() => {
@@ -341,8 +348,12 @@
     const seq = ++activationSeq;
     activationLoading = true;
     try {
-      const list = await bindings.api.listActivations(tool.id);
+      const [ws, list] = await Promise.all([
+        bindings.api.getIntegrationWorkspace().catch(() => null),
+        bindings.api.listActivations(tool.id),
+      ]);
       if (seq !== activationSeq) return;
+      integrationWorkspace = ws;
       activationList = list;
     } catch (error) {
       if (seq !== activationSeq) return;
@@ -350,6 +361,33 @@
       onToast(`Não foi possível carregar as integrações: ${errorMessage(error)}`, 'error');
     } finally {
       if (seq === activationSeq) activationLoading = false;
+    }
+  }
+
+  async function pickIntegrationWorkspace(): Promise<void> {
+    if (workspaceBusy) return;
+    try {
+      const picked = await bindings.api.pickFolder();
+      if (!picked) return;
+      await changeIntegrationWorkspace(picked);
+    } catch (error) {
+      onToast(`Não foi possível selecionar o projeto: ${errorMessage(error)}`, 'error');
+    }
+  }
+
+  async function changeIntegrationWorkspace(path: string | null): Promise<void> {
+    workspaceBusy = true;
+    try {
+      integrationWorkspace = await bindings.api.setIntegrationWorkspace(path);
+      await loadActivations();
+      onToast(
+        path ? 'Projeto de destino atualizado.' : 'Projeto de destino restaurado para o padrão.',
+        'success',
+      );
+    } catch (error) {
+      onToast(`Não foi possível alterar o projeto: ${errorMessage(error)}`, 'error');
+    } finally {
+      workspaceBusy = false;
     }
   }
 
@@ -564,7 +602,17 @@
         confirmModal = null;
         onToast(`Skill copiada para ${destination}.`, 'success');
       } else if (modal.kind === 'remove-tool') {
+        if (deactivateOnRemove && activeIntegrations.length > 0) {
+          for (const item of activeIntegrations) {
+            if (item.kind === 'mcp') {
+              await bindings.api.removeMcpConfig(tool.id, item.agent);
+            } else {
+              await bindings.api.removeSkill(tool.id, item.agent);
+            }
+          }
+        }
         await bindings.api.removeTool(tool.id);
+        deactivateOnRemove = false;
         confirmModal = null;
         onToolRemoved();
       }
@@ -855,6 +903,7 @@
                 class="menu-item menu-item-remove"
                 onclick={() => {
                   menuOpen = false;
+                  deactivateOnRemove = false;
                   confirmModal = { kind: 'remove-tool' };
                 }}
               >
@@ -967,6 +1016,37 @@
               <p class="command-preview"><code>{formatArgv(tool.actions.install.command)}</code></p>
             {/if}
           </article>
+        {/if}
+
+        {#if (hasMcpAction || hasSkillAction) && integrationWorkspace}
+          <div class="workspace-strip" aria-label="Projeto de destino das integrações">
+            <div class="workspace-strip-copy">
+              <span class="workspace-strip-label">
+                Projeto de destino ({integrationWorkspace.isCustom ? 'personalizado' : 'padrão'})
+              </span>
+              <code>{integrationWorkspace.current}</code>
+            </div>
+            <div class="workspace-strip-actions">
+              <button
+                class="small-button"
+                type="button"
+                disabled={workspaceBusy}
+                onclick={() => void pickIntegrationWorkspace()}
+              >
+                <FolderOpen size={12} aria-hidden="true" /> Trocar projeto…
+              </button>
+              {#if integrationWorkspace.isCustom}
+                <button
+                  class="small-button"
+                  type="button"
+                  disabled={workspaceBusy}
+                  onclick={() => void changeIntegrationWorkspace(null)}
+                >
+                  <RotateCcw size={12} aria-hidden="true" /> Padrão
+                </button>
+              {/if}
+            </div>
+          </div>
         {/if}
 
         {#if hasMcpAction}
@@ -1214,6 +1294,19 @@
       {:else if confirmModal.kind === 'remove-tool'}
         <p class="confirm-lead">Remover <strong>{tool.name}</strong> do catálogo do JysNexus?</p>
         <p class="confirm-note">Esta ação remove apenas o registro no catálogo. A pasta <code>{tool.dir}</code> no disco não será apagada.</p>
+        {#if activeIntegrations.length > 0}
+          <div class="remove-integrations-warning">
+            <p>
+              <TriangleAlert size={14} aria-hidden="true" />
+              Esta ferramenta possui <strong>{activeIntegrations.length}</strong>
+              {activeIntegrations.length === 1 ? ' integração ativa' : ' integrações ativas'} neste projeto.
+            </p>
+            <label class="remove-integrations-check">
+              <input type="checkbox" bind:checked={deactivateOnRemove} disabled={actionBusy} />
+              <span>Desativar integrações ativas antes de remover do catálogo</span>
+            </label>
+          </div>
+        {/if}
       {/if}
 
       {#if runError}<p class="run-error" role="alert">{runError}</p>{/if}
@@ -1287,6 +1380,14 @@
   .tabs button.active::after { position: absolute; right: 10px; bottom: -1px; left: 10px; height: 2px; border-radius: 2px 2px 0 0; background: var(--color-accent); content: ''; }
   .tab-panel { min-height: 360px; padding-top: 20px; }
   .overview-grid { display: grid; gap: 16px; }
+  .workspace-strip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-bg-elevated); }
+  .workspace-strip-copy { display: grid; gap: 2px; min-width: 0; flex: 1; }
+  .workspace-strip-label { color: var(--color-text-muted); font-size: 11px; font-weight: 600; }
+  .workspace-strip-copy code { color: var(--color-text); font: 11px var(--font-mono); overflow-wrap: anywhere; }
+  .workspace-strip-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .remove-integrations-warning { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid rgba(251,191,36,.3); border-radius: 9px; background: var(--color-warning-soft); color: var(--color-warning); font-size: 12px; }
+  .remove-integrations-warning p { display: flex; align-items: center; gap: 6px; margin: 0; }
+  .remove-integrations-check { display: flex; align-items: center; gap: 7px; color: var(--color-text); cursor: pointer; }
   .action-card { padding: clamp(16px, 2.5vw, 24px); border: 1px solid var(--color-border); border-radius: 14px; background: var(--color-surface); }
   .action-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 15px; }
   h3 { font-size: 16px; letter-spacing: -.01em; }

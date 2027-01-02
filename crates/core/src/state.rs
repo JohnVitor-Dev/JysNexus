@@ -17,7 +17,7 @@ pub const DEFAULT_MAX_RUNS: usize = 200;
 /// Retenção padrão em dias.
 pub const DEFAULT_MAX_AGE_DAYS: i64 = 30;
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 /// Quantidade máxima de ferramentas recentes mantidas.
 pub const MAX_RECENT_TOOLS: usize = 12;
 
@@ -74,6 +74,23 @@ CREATE INDEX IF NOT EXISTS idx_recent_tools_opened_at ON recent_tools(opened_at)
 
 const SCHEMA_V3: &str = r#"
 DROP TABLE IF EXISTS tool_approvals;
+"#;
+
+const SCHEMA_V4: &str = r#"
+CREATE TABLE IF NOT EXISTS integrations_v4 (
+    agent TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    tool_id TEXT NOT NULL,
+    target_path TEXT NOT NULL,
+    entry_key TEXT NOT NULL,
+    installed_fingerprint TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (agent, kind, tool_id, target_path)
+);
+INSERT OR REPLACE INTO integrations_v4 (agent, kind, tool_id, target_path, entry_key, installed_fingerprint, created_at)
+SELECT agent, kind, tool_id, target_path, entry_key, installed_fingerprint, created_at FROM integrations;
+DROP TABLE integrations;
+ALTER TABLE integrations_v4 RENAME TO integrations;
 "#;
 
 /// Timestamp UTC em RFC 3339 com milissegundos, usado em todo o estado local.
@@ -139,6 +156,9 @@ impl Store {
                         "ALTER TABLE runs ADD COLUMN action TEXT NOT NULL DEFAULT 'run';",
                     )?;
                 }
+            }
+            if version < 4 {
+                tx.execute_batch(SCHEMA_V4)?;
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
@@ -507,7 +527,8 @@ impl Store {
         let raw = conn
             .query_row(
                 "SELECT agent, kind, tool_id, target_path, entry_key, installed_fingerprint, created_at
-                 FROM integrations WHERE agent = ?1 AND kind = ?2 AND tool_id = ?3",
+                 FROM integrations WHERE agent = ?1 AND kind = ?2 AND tool_id = ?3
+                 ORDER BY created_at DESC LIMIT 1",
                 params![agent.id(), kind.id(), tool_id],
                 |row| {
                     Ok((
@@ -528,11 +549,49 @@ impl Store {
         }
     }
 
+    /// Busca o registro exato no ledger considerando `target_path` (insensível a maiúsculas no Windows).
+    pub fn get_integration_for_target(
+        &self,
+        agent: Agent,
+        kind: IntegrationKind,
+        tool_id: &str,
+        target_path: &str,
+    ) -> Result<Option<IntegrationRecord>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT agent, kind, tool_id, target_path, entry_key, installed_fingerprint, created_at
+             FROM integrations WHERE agent = ?1 AND kind = ?2 AND tool_id = ?3",
+        )?;
+        let rows = stmt.query_map(params![agent.id(), kind.id(), tool_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })?;
+        for row in rows {
+            let rec = integration_from_tuple(row?)?;
+            let matched = if cfg!(windows) {
+                rec.target_path.eq_ignore_ascii_case(target_path)
+            } else {
+                rec.target_path == target_path
+            };
+            if matched {
+                return Ok(Some(rec));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn list_integrations(&self) -> Result<Vec<IntegrationRecord>> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
             "SELECT agent, kind, tool_id, target_path, entry_key, installed_fingerprint, created_at
-             FROM integrations ORDER BY agent ASC, kind ASC, tool_id ASC",
+             FROM integrations ORDER BY agent ASC, kind ASC, tool_id ASC, target_path ASC",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok((
@@ -558,8 +617,7 @@ impl Store {
             "INSERT INTO integrations
              (agent, kind, tool_id, target_path, entry_key, installed_fingerprint, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(agent, kind, tool_id) DO UPDATE SET
-                target_path = excluded.target_path,
+             ON CONFLICT(agent, kind, tool_id, target_path) DO UPDATE SET
                 entry_key = excluded.entry_key,
                 installed_fingerprint = excluded.installed_fingerprint,
                 created_at = excluded.created_at",
@@ -587,6 +645,39 @@ impl Store {
             "DELETE FROM integrations WHERE agent = ?1 AND kind = ?2 AND tool_id = ?3",
             params![agent.id(), kind.id(), tool_id],
         )?;
+        Ok(())
+    }
+
+    pub fn delete_integration_for_target(
+        &self,
+        agent: Agent,
+        kind: IntegrationKind,
+        tool_id: &str,
+        target_path: &str,
+    ) -> Result<()> {
+        let conn = self.lock();
+        if cfg!(windows) {
+            let mut stmt = conn.prepare(
+                "SELECT target_path FROM integrations WHERE agent = ?1 AND kind = ?2 AND tool_id = ?3",
+            )?;
+            let paths: Vec<String> = stmt
+                .query_map(params![agent.id(), kind.id(), tool_id], |row| row.get(0))?
+                .filter_map(std::result::Result::ok)
+                .filter(|p: &String| p.eq_ignore_ascii_case(target_path))
+                .collect();
+            drop(stmt);
+            for exact in paths {
+                conn.execute(
+                    "DELETE FROM integrations WHERE agent = ?1 AND kind = ?2 AND tool_id = ?3 AND target_path = ?4",
+                    params![agent.id(), kind.id(), tool_id, exact],
+                )?;
+            }
+        } else {
+            conn.execute(
+                "DELETE FROM integrations WHERE agent = ?1 AND kind = ?2 AND tool_id = ?3 AND target_path = ?4",
+                params![agent.id(), kind.id(), tool_id, target_path],
+            )?;
+        }
         Ok(())
     }
 }
@@ -742,7 +833,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, SCHEMA_VERSION);
         let tables: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN
@@ -793,7 +884,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, SCHEMA_VERSION);
         let approvals: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='tool_approvals'",

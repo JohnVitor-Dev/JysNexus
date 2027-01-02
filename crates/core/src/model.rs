@@ -756,6 +756,29 @@ pub struct OfficialCatalogItem {
     pub installed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_version: Option<String>,
+    #[serde(default)]
+    pub update_available: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrationWorkspaceView {
+    pub current: PathBuf,
+    pub default_workspace: PathBuf,
+    pub is_custom: bool,
+    pub exists: bool,
+    pub recent: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveOrphanIntegrationInput {
+    pub tool_id: String,
+    pub agent: Agent,
+    pub kind: IntegrationKind,
+    pub target_path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

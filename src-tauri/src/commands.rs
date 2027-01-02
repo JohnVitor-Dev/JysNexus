@@ -4,9 +4,9 @@ use crate::state::AppState;
 use jysnexus_core::error::CoreError;
 use jysnexus_core::model::{
     ActivationStatus, AddToolInput, Agent, BackupImportMode, BackupImportResult, BackupSummary,
-    BatchInspection, FolderInspection, InstallOfficialToolInput, OfficialCatalogView, RecentTool,
-    RunActionRequest, RunLogEntry, RunRecord, Tool, ToolActivationSummary, ToolCard, ToolDoc,
-    ToolSnapshot,
+    BatchInspection, FolderInspection, InstallOfficialToolInput, IntegrationWorkspaceView,
+    OfficialCatalogView, RecentTool, RemoveOrphanIntegrationInput, RunActionRequest, RunLogEntry,
+    RunRecord, Tool, ToolActivationSummary, ToolCard, ToolDoc, ToolSnapshot,
 };
 use jysnexus_core::organization::{
     CollectionInput, OrganizationView, SearchHit, ToolOrgPatch, ToolPageInput,
@@ -379,6 +379,57 @@ pub async fn install_official_tool(
     state: State<'_, AppState>,
 ) -> Result<Tool, CoreError> {
     state.core().await?.install_official_tool(input).await
+}
+
+#[tauri::command]
+pub async fn update_official_tool(
+    tool_id: String,
+    state: State<'_, AppState>,
+) -> Result<Tool, CoreError> {
+    state.core().await?.update_official_tool(&tool_id).await
+}
+
+#[tauri::command]
+pub async fn get_integration_workspace(
+    state: State<'_, AppState>,
+) -> Result<IntegrationWorkspaceView, CoreError> {
+    state.core().await?.integration_workspace().await
+}
+
+#[tauri::command]
+pub async fn set_integration_workspace(
+    path: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<IntegrationWorkspaceView, CoreError> {
+    let target = path
+        .map(|raw| raw.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+    state.core().await?.set_integration_workspace(target).await
+}
+
+#[tauri::command]
+pub async fn remove_orphan_integration(
+    input: RemoveOrphanIntegrationInput,
+    state: State<'_, AppState>,
+) -> Result<(), CoreError> {
+    state.core().await?.remove_orphan_integration(input).await
+}
+
+#[tauri::command]
+pub async fn pick_executable_file(app: tauri::AppHandle) -> Result<Option<String>, CoreError> {
+    tokio::task::spawn_blocking(move || {
+        #[cfg(windows)]
+        let dialog = app
+            .dialog()
+            .file()
+            .add_filter("Executáveis", &["exe", "com"]);
+        #[cfg(not(windows))]
+        let dialog = app.dialog().file();
+        dialog.blocking_pick_file().map(|path| path.to_string())
+    })
+    .await
+    .map_err(|err| internal("pick_executable_file", err))
 }
 
 #[tauri::command]

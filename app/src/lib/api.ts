@@ -198,6 +198,23 @@ export interface OfficialCatalogItem {
   card: ToolCard;
   installed: boolean;
   installedDir?: string | null;
+  installedVersion?: string | null;
+  updateAvailable?: boolean;
+}
+
+export interface IntegrationWorkspaceView {
+  current: string;
+  defaultWorkspace: string;
+  isCustom: boolean;
+  exists: boolean;
+  recent: string[];
+}
+
+export interface RemoveOrphanIntegrationInput {
+  toolId: string;
+  agent: AgentId;
+  kind: IntegrationKind;
+  targetPath: string;
 }
 
 export interface OfficialCatalogView {
@@ -520,13 +537,34 @@ export const api = {
     return invoke<void>('install_update');
   },
 
-  // Catálogo oficial (v0.2.0)
+  // Catálogo oficial (v0.2.0+)
   listOfficialCatalog(): Promise<OfficialCatalogView> {
     return invoke<OfficialCatalogView>('list_official_catalog');
   },
 
   installOfficialTool(input: InstallOfficialToolInput): Promise<Tool> {
     return invoke<Tool>('install_official_tool', { input });
+  },
+
+  updateOfficialTool(toolId: string): Promise<Tool> {
+    return invoke<Tool>('update_official_tool', { toolId });
+  },
+
+  // Projeto de destino para integrações e limpeza de órfãos (v0.3.0)
+  getIntegrationWorkspace(): Promise<IntegrationWorkspaceView> {
+    return invoke<IntegrationWorkspaceView>('get_integration_workspace');
+  },
+
+  setIntegrationWorkspace(path: string | null): Promise<IntegrationWorkspaceView> {
+    return invoke<IntegrationWorkspaceView>('set_integration_workspace', { path });
+  },
+
+  removeOrphanIntegration(input: RemoveOrphanIntegrationInput): Promise<void> {
+    return invoke<void>('remove_orphan_integration', { input });
+  },
+
+  pickExecutableFile(): Promise<string | null> {
+    return invoke<string | null>('pick_executable_file');
   },
 
   // Visão global de ativações e histórico de execuções

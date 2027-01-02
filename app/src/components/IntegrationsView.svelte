@@ -2,10 +2,12 @@
   import { onMount } from 'svelte';
   import {
     ExternalLink,
+    FolderOpen,
     Link2,
     LoaderCircle,
     Plug,
     RefreshCw,
+    RotateCcw,
     Trash2,
     TriangleAlert,
   } from 'lucide-svelte';
@@ -13,6 +15,8 @@
     ActivationState,
     ActivationStatus,
     AgentId,
+    IntegrationKind,
+    IntegrationWorkspaceView,
     ToolActivationSummary,
   } from '../lib/api';
   import { errorMessage } from '../lib/api';
@@ -37,15 +41,18 @@
 
   type StateFilter = 'all' | 'active' | 'attention';
   type ConfirmAction = {
-    mode: 'mcp-apply' | 'mcp-remove' | 'skill-install' | 'skill-remove';
+    mode: 'mcp-apply' | 'mcp-remove' | 'skill-install' | 'skill-remove' | 'orphan-remove';
     toolId: string;
     toolName: string;
     agent: AgentId;
+    kind: IntegrationKind;
     targetPath: string;
     entryKey?: string | null;
   };
 
   let summaries = $state<ToolActivationSummary[]>([]);
+  let workspace = $state<IntegrationWorkspaceView | null>(null);
+  let workspaceBusy = $state(false);
   let loading = $state(true);
   let loadError = $state('');
   let agentFilter = $state<AgentId | 'all'>('all');
@@ -63,11 +70,43 @@
     loading = true;
     loadError = '';
     try {
-      summaries = await bindings.api.listAllActivations();
+      const [ws, list] = await Promise.all([
+        bindings.api.getIntegrationWorkspace().catch(() => null),
+        bindings.api.listAllActivations(),
+      ]);
+      workspace = ws;
+      summaries = list;
     } catch (error) {
       loadError = errorMessage(error);
     } finally {
       loading = false;
+    }
+  }
+
+  async function pickWorkspace(): Promise<void> {
+    if (workspaceBusy) return;
+    try {
+      const picked = await bindings.api.pickFolder();
+      if (!picked) return;
+      await applyWorkspace(picked);
+    } catch (error) {
+      onToast(`Não foi possível selecionar o projeto: ${errorMessage(error)}`, 'error');
+    }
+  }
+
+  async function applyWorkspace(path: string | null): Promise<void> {
+    workspaceBusy = true;
+    try {
+      workspace = await bindings.api.setIntegrationWorkspace(path);
+      summaries = await bindings.api.listAllActivations();
+      onToast(
+        path ? 'Projeto de destino atualizado.' : 'Projeto de destino restaurado para o padrão.',
+        'success',
+      );
+    } catch (error) {
+      onToast(`Não foi possível alterar o projeto: ${errorMessage(error)}`, 'error');
+    } finally {
+      workspaceBusy = false;
     }
   }
 
@@ -117,12 +156,23 @@
     act: ActivationStatus,
   ): void {
     const targetPath = act.targetPath || '';
-    if (act.kind === 'mcp') {
+    if (!summary.inCatalog) {
+      confirmAction = {
+        mode: 'orphan-remove',
+        toolId: summary.toolId,
+        toolName: summary.toolName,
+        agent: act.agent,
+        kind: act.kind,
+        targetPath,
+        entryKey: act.entryKey,
+      };
+    } else if (act.kind === 'mcp') {
       confirmAction = {
         mode: act.state === 'active' ? 'mcp-remove' : 'mcp-apply',
         toolId: summary.toolId,
         toolName: summary.toolName,
         agent: act.agent,
+        kind: 'mcp',
         targetPath,
         entryKey: act.entryKey,
       };
@@ -132,6 +182,7 @@
         toolId: summary.toolId,
         toolName: summary.toolName,
         agent: act.agent,
+        kind: 'skill',
         targetPath,
       };
     }
@@ -167,6 +218,17 @@
         } else {
           onToast(`Skill instalada no ${agentLabels[current.agent]}.`, 'success');
         }
+      } else if (current.mode === 'orphan-remove') {
+        await bindings.api.removeOrphanIntegration({
+          toolId: current.toolId,
+          agent: current.agent,
+          kind: current.kind,
+          targetPath: current.targetPath,
+        });
+        onToast(
+          `Integração órfã de ${current.toolId} limpa do ${agentLabels[current.agent]}.`,
+          'success',
+        );
       } else {
         await bindings.api.removeSkill(current.toolId, current.agent);
         onToast(`Skill removida do ${agentLabels[current.agent]}.`, 'success');
@@ -190,6 +252,8 @@
         return `Instalar skill no ${agentLabels[action.agent]}`;
       case 'skill-remove':
         return `Remover skill do ${agentLabels[action.agent]}`;
+      case 'orphan-remove':
+        return `Limpar integração órfã (${agentLabels[action.agent]})`;
     }
   }
 </script>
@@ -216,6 +280,62 @@
       </button>
     </div>
   </div>
+
+  {#if workspace}
+    <div class="workspace-bar" aria-label="Projeto de destino das integrações">
+      <div class="workspace-info">
+        <span class="workspace-label">
+          Projeto de destino
+          {#if workspace.isCustom}
+            <span class="ws-badge custom">Personalizado</span>
+          {:else}
+            <span class="ws-badge">Padrão</span>
+          {/if}
+          {#if !workspace.exists}
+            <span class="ws-badge warn">Pasta ausente</span>
+          {/if}
+        </span>
+        <code class="workspace-path" title={workspace.current}>{workspace.current}</code>
+      </div>
+      <div class="workspace-actions">
+        {#if workspace.recent.length > 0}
+          <select
+            class="workspace-select"
+            aria-label="Projetos recentes"
+            disabled={workspaceBusy}
+            value={workspace.recent.includes(workspace.current) ? workspace.current : ''}
+            onchange={(event) => {
+              const val = event.currentTarget.value;
+              if (val) void applyWorkspace(val);
+            }}
+          >
+            <option value="">Projetos recentes…</option>
+            {#each workspace.recent as recentPath (recentPath)}
+              <option value={recentPath}>{recentPath}</option>
+            {/each}
+          </select>
+        {/if}
+        <button
+          class="button secondary small"
+          type="button"
+          disabled={workspaceBusy}
+          onclick={() => void pickWorkspace()}
+        >
+          <FolderOpen size={13} aria-hidden="true" /> Trocar projeto…
+        </button>
+        {#if workspace.isCustom}
+          <button
+            class="button secondary small"
+            type="button"
+            disabled={workspaceBusy}
+            onclick={() => void applyWorkspace(null)}
+          >
+            <RotateCcw size={13} aria-hidden="true" /> Usar padrão
+          </button>
+        {/if}
+      </div>
+    </div>
+  {/if}
 
   <div class="filters-bar">
     <div class="filter-group" role="group" aria-label="Filtrar por agente">
@@ -339,7 +459,16 @@
                 </div>
 
                 <div class="act-actions">
-                  {#if !act.available && act.state === 'inactive'}
+                  {#if !summary.inCatalog && act.targetPath}
+                    <button
+                      class="button secondary small"
+                      type="button"
+                      disabled={actionBusy}
+                      onclick={() => requestAction(summary, act)}
+                    >
+                      <Trash2 size={13} aria-hidden="true" /> Limpar órfão
+                    </button>
+                  {:else if !act.available && act.state === 'inactive'}
                     <span class="unavailable-label">Indisponível</span>
                   {:else if act.state === 'active'}
                     <button
@@ -391,6 +520,8 @@
           A entrada MCP será mesclada preservando comentários e chaves existentes.
         {:else if confirmAction.mode === 'mcp-remove' || confirmAction.mode === 'skill-remove'}
           Apenas a entrada registrada pelo JysNexus será removida.
+        {:else if confirmAction.mode === 'orphan-remove'}
+          O JysNexus validará o ledger antes de remover a entrada ou link órfão. Se o destino foi modificado manualmente, nada será alterado.
         {:else}
           Se já existir uma entrada no destino, nada será sobrescrito.
         {/if}
@@ -470,6 +601,79 @@
   .summary-pill.attention {
     background: var(--color-warning-soft);
     color: var(--color-warning);
+  }
+
+  .workspace-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 12px;
+    padding: 11px 14px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: var(--color-bg-elevated);
+  }
+
+  .workspace-info {
+    display: grid;
+    gap: 3px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .workspace-label {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    color: var(--color-text-muted);
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  .ws-badge {
+    padding: 1px 7px;
+    border-radius: var(--radius-full);
+    background: var(--color-surface-2);
+    color: var(--color-text-muted);
+    font-size: 10px;
+    font-weight: 600;
+  }
+
+  .ws-badge.custom {
+    background: var(--color-accent-soft);
+    color: var(--color-accent-hover);
+  }
+
+  .ws-badge.warn {
+    background: var(--color-warning-soft);
+    color: var(--color-warning);
+  }
+
+  .workspace-path {
+    color: var(--color-text);
+    font: 12px var(--font-mono);
+    overflow-wrap: anywhere;
+  }
+
+  .workspace-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .workspace-select {
+    max-width: 240px;
+    min-height: 31px;
+    padding: 0 8px;
+    border: 1px solid var(--color-border);
+    border-radius: 7px;
+    background: var(--color-surface);
+    color: var(--color-text);
+    font-size: 11px;
   }
 
   .filters-bar {

@@ -13,6 +13,7 @@ import type {
   FolderInspection,
   InstallOfficialToolInput,
   IntegrationKind,
+  IntegrationWorkspaceView,
   LogEntry,
   OfficialCatalogItem,
   OfficialCatalogView,
@@ -20,6 +21,7 @@ import type {
   OrganizationView,
   PendingItem,
   RecentTool,
+  RemoveOrphanIntegrationInput,
   RunActionRequest,
   RunRecord,
   SearchHit,
@@ -322,6 +324,9 @@ const runs = new Map<string, RunRecord>();
 const activations = new Map<string, ActivationStatus>();
 const preferences: Record<string, string> = {};
 let watchedFolders: string[] = [];
+const DEFAULT_INTEGRATION_WORKSPACE = 'C:/Users/JysNexus/workspace';
+let integrationWorkspaceCurrent = DEFAULT_INTEGRATION_WORKSPACE;
+let integrationWorkspaceRecent: string[] = [];
 const mockRunTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 interface MockBackupPayload {
@@ -1165,10 +1170,20 @@ const mockApi: typeof realApi = {
       categories: officialCategories.map((category) => ({ ...category })),
       items: officialCatalogTools.map((item) => {
         const installedTool = byId.get(item.card.id);
+        const installedVersion = installedTool?.version?.trim() || null;
+        const officialVersion = item.card.version?.trim() || null;
+        const updateAvailable = Boolean(
+          installedTool &&
+            installedTool.source === 'external' &&
+            officialVersion &&
+            installedVersion !== officialVersion,
+        );
         return {
           ...clone(item),
           installed: Boolean(installedTool),
           installedDir: installedTool?.dir ?? null,
+          installedVersion,
+          updateAvailable,
         };
       }),
       error: null,
@@ -1194,6 +1209,57 @@ const mockApi: typeof realApi = {
     emitWorkspace();
     emitOrganization();
     return clone(created);
+  },
+  async updateOfficialTool(toolId: string): Promise<Tool> {
+    const item = officialCatalogTools.find((candidate) => candidate.card.id === toolId);
+    if (!item) {
+      throw { code: 'not_found', message: 'Ferramenta oficial não encontrada.' };
+    }
+    const index = tools.findIndex((tool) => tool.id === toolId);
+    if (index < 0) {
+      throw { code: 'not_found', message: 'Ferramenta não encontrada no catálogo.' };
+    }
+    const existing = tools[index];
+    if (existing.source !== 'external') {
+      throw { code: 'invalid_args', message: 'Somente ferramentas externas podem ser atualizadas.' };
+    }
+    const updated = buildTool(item.card, existing.dir, 'external', true);
+    tools = tools.map((tool, idx) => (idx === index ? updated : tool));
+    emitWorkspace();
+    emitOrganization();
+    return clone(updated);
+  },
+  async getIntegrationWorkspace(): Promise<IntegrationWorkspaceView> {
+    return {
+      current: integrationWorkspaceCurrent,
+      defaultWorkspace: DEFAULT_INTEGRATION_WORKSPACE,
+      isCustom: integrationWorkspaceCurrent !== DEFAULT_INTEGRATION_WORKSPACE,
+      exists: !/missing|inexistente/i.test(integrationWorkspaceCurrent),
+      recent: [...integrationWorkspaceRecent],
+    };
+  },
+  async setIntegrationWorkspace(path: string | null): Promise<IntegrationWorkspaceView> {
+    if (!path || !path.trim()) {
+      integrationWorkspaceCurrent = DEFAULT_INTEGRATION_WORKSPACE;
+    } else {
+      const clean = cleanPath(path);
+      if (/missing|inexistente/i.test(clean)) {
+        throw { code: 'cwd_invalid', message: 'Pasta de projeto não encontrada.' };
+      }
+      integrationWorkspaceCurrent = clean;
+      const key = normalizePathKey(clean);
+      integrationWorkspaceRecent = [
+        clean,
+        ...integrationWorkspaceRecent.filter((item) => normalizePathKey(item) !== key),
+      ].slice(0, 8);
+    }
+    return this.getIntegrationWorkspace();
+  },
+  async removeOrphanIntegration(input: RemoveOrphanIntegrationInput): Promise<void> {
+    activations.delete(`${input.toolId}:${input.agent}:${input.kind}`);
+  },
+  async pickExecutableFile(): Promise<string | null> {
+    return 'C:/Program Files/Microsoft VS Code/Code.exe';
   },
   async listWatchedFolders(): Promise<string[]> {
     return [...watchedFolders];
@@ -1482,6 +1548,8 @@ export function resetMock(): void {
   orgEntries.clear();
   recentTools = [];
   watchedFolders = [];
+  integrationWorkspaceCurrent = DEFAULT_INTEGRATION_WORKSPACE;
+  integrationWorkspaceRecent = [];
   backups.clear();
   for (const key of Object.keys(preferences)) delete preferences[key];
 }
