@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "categories": [
+    {
+      "id": "skills",
+      "name": "Skills para Agentes",
+      "description": "Skills especializadas reutilizáveis para fluxos de engenharia, UX e curadoria."
+    },
+    {
+      "id": "cli",
+      "name": "Ferramentas CLI",
+      "description": "Utilitários independentes de linha de comando."
+    }
+  ],
+  "tools": [
+    {
+      "relativePath": "skills/design-ux-global",
+      "category": "skills",
+      "featured": true,
+      "card": {
+        "schemaVersion": 2,
+        "id": "design-ux-global",
+        "name": "Design UX Global",
+        "type": "skill",
+        "description": "Audita, cria ou redesenha interfaces com foco em design visual, hierarquia, contraste e usabilidade.",
+        "status": "ready",
+        "tags": ["ux", "ui", "design", "auditoria", "acessibilidade"],
+        "users": ["agent", "human"],
+        "actions": {
+          "open": {
+            "label": "Abrir SKILL.md",
+            "path": "SKILL.md"
+          },
+          "skill": {
+            "entry": "SKILL.md",
+            "instructions": "Instale como link ou copie para a pasta de skills do agente para auditar, criar ou redesenhar interfaces com regras consolidadas em references/."
+          }
+        }
+      }
+    },
+    {
+      "relativePath": "skills/diakosmo",
+      "category": "skills",
+      "featured": true,
+      "card": {
+        "schemaVersion": 2,
+        "id": "diakosmo",
+        "name": "Diakosmo",
+        "type": "skill",
+        "description": "Ajuda a escrever, revisar, refatorar e planejar código e estrutura de projetos com foco em reduzir complexidade.",
+        "status": "ready",
+        "tags": ["arquitetura", "refatoracao", "revisao", "design-codigo"],
+        "users": ["agent"],
+        "actions": {
+          "open": {
+            "label": "Abrir SKILL.md",
+            "path": "SKILL.md"
+          },
+          "skill": {
+            "entry": "SKILL.md",
+            "instructions": "Instale como link ou copie para a pasta de skills do agente para aplicar princípios de design de software de baixa complexidade."
+          }
+        }
+      }
+    },
+    {
+      "relativePath": "skills/isidore-curator",
+      "category": "skills",
+      "featured": false,
+      "card": {
+        "schemaVersion": 2,
+        "id": "isidore-curator",
+        "name": "Isidore Curator",
+        "type": "skill",
+        "description": "Transforma PDFs ou capítulos extraídos em skills estruturadas, com validação automática das notas.",
+        "status": "ready",
+        "tags": ["curadoria", "pdf", "skills", "extracao"],
+        "users": ["agent"],
+        "actions": {
+          "open": {
+            "label": "Abrir SKILL.md",
+            "path": "SKILL.md"
+          },
+          "install": {
+            "label": "Instalar dependências",
+            "instructions": "Instale a dependência Python dos scripts embarcados:\n\n```bash\npython -m pip install -r scripts/requirements.txt\n```",
+            "command": ["python", "-m", "pip", "install", "-r", "scripts/requirements.txt"],
+            "cwd": "."
+          },
+          "skill": {
+            "entry": "SKILL.md",
+            "instructions": "Instale como link ou copie para a pasta de skills do agente. Requer Python 3 com pymupdf4llm para os scripts auxiliares."
+          }
+        }
+      }
+    },
+    {
+      "relativePath": "cli/scriptorium",
+      "category": "cli",
+      "featured": true,
+      "card": {
+        "schemaVersion": 2,
+        "id": "scriptorium",
+        "name": "Scriptorium",
+        "type": "cli",
+        "description": "Converte PDFs localmente em Markdown, exporta imagens e separa capítulos usando PyMuPDF4LLM sem acesso à rede.",
+        "version": "0.1.0",
+        "status": "ready",
+        "tags": ["pdf", "markdown", "cli", "python", "ocr"],
+        "users": ["human", "agent"],
+        "notes": "Requer Python 3 e `pymupdf4llm`. Aceita arquivos PDF ou diretórios, `--recursivo`, `--sobrescrever`, `--sem-ocr` e `--separar <markdown>`.",
+        "actions": {
+          "open": {
+            "label": "Abrir README",
+            "path": "README.md"
+          },
+          "run": {
+            "label": "Executar Scriptorium",
+            "command": ["python", "scriptorium.py", "--help"],
+            "cwd": "."
+          },
+          "install": {
+            "label": "Instalar dependências",
+            "instructions": "Instale o PyMuPDF4LLM antes de converter PDFs:\n\n```bash\npython -m pip install -r requirements.txt\n```",
+            "command": ["python", "-m", "pip", "install", "-r", "requirements.txt"],
+            "cwd": "."
+          }
+        }
+      }
+    }
+  ]
+}

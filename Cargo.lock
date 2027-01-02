@@ -1930,7 +1930,7 @@ dependencies = [
 
 [[package]]
 name = "jysnexus-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "junction",
  "jysnexus-core",
@@ -1947,7 +1947,7 @@ dependencies = [
 
 [[package]]
 name = "jysnexus-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "command-group",
@@ -1956,7 +1956,6 @@ dependencies = [
  "jsonc-parser",
  "junction",
  "notify",
- "regex",
  "rusqlite",
  "serde",
  "serde_json",

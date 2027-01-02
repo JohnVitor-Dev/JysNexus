@@ -9,6 +9,11 @@ app/dist/
 app/.vite/
 *.tsbuildinfo
 
+# Python
+**/__pycache__/
+*.pyc
+*.pyo
+
 # Segredos e arquivos locais
 .env
 .env.*

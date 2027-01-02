@@ -16,7 +16,6 @@ sha2 = "0.10"
 hex = "0.4"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
-regex = "1"
 jsonc-parser = { version = "0.35", features = ["serde"] }
 command-group = { version = "5", features = ["with-tokio"] }
 strip-ansi-escapes = "0.2"
