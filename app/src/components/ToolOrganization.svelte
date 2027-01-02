@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Check, LoaderCircle, Plus, Save, Trash2, X } from 'lucide-svelte';
+  import { Check, ExternalLink, LoaderCircle, Plus, Save, Trash2, X } from 'lucide-svelte';
   import type {
     OrganizationView,
     PendingItem,
@@ -18,6 +18,7 @@
     organization,
     tools,
     bindings,
+    onOpenTool,
     onToast,
     onOrgChange,
   }: {
@@ -26,6 +27,7 @@
     organization: OrganizationView;
     tools: Tool[];
     bindings: AppBindings;
+    onOpenTool?: (id: string) => void;
     onToast: (message: string, kind?: 'success' | 'error' | 'info') => void;
     onOrgChange: (view: OrganizationView) => void;
   } = $props();
@@ -97,6 +99,38 @@
     organization.collections.find((collection) => collection.id === id)?.name ?? id;
 
   const toolName = (id: string): string => tools.find((item) => item.id === id)?.name ?? id;
+  const toolExists = (id: string): boolean => tools.some((item) => item.id === id);
+
+  const currentTagSet = $derived(
+    new Set(
+      tagsText
+        .split(/[,\n]/)
+        .map((t) => t.trim().toLocaleLowerCase())
+        .filter(Boolean),
+    ),
+  );
+
+  const suggestedTags = $derived(
+    [
+      ...new Set([
+        ...tools.flatMap((t) => t.tags),
+        ...Object.values(organization.tools).flatMap((e) => e.tags),
+      ]),
+    ]
+      .filter((tag) => !currentTagSet.has(tag.toLocaleLowerCase()))
+      .sort((a, b) => a.localeCompare(b, 'pt-BR'))
+      .slice(0, 12),
+  );
+
+  function appendSuggestedTag(tag: string): void {
+    const existing = tagsText
+      .split(/[,\n]/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    if (existing.some((item) => item.toLocaleLowerCase() === tag.toLocaleLowerCase())) return;
+    tagsText = [...existing, tag].join(', ');
+    metaDirty = true;
+  }
 
   const relationCandidates = $derived(
     tools
@@ -232,7 +266,12 @@
 
   <section class="org-section" aria-labelledby="org-meta-heading">
     <div class="section-head">
-      <h3 id="org-meta-heading">Catalogação</h3>
+      <div class="head-title-row">
+        <h3 id="org-meta-heading">Catalogação</h3>
+        {#if metaDirty}
+          <span class="dirty-badge">Alterações pendentes</span>
+        {/if}
+      </div>
       <button class="button primary" type="button" onclick={saveMeta} disabled={metaSaving}>
         {#if metaSaving}<LoaderCircle size={14} class="spin" />{:else}<Save size={14} />{/if} Salvar organização
       </button>
@@ -254,6 +293,18 @@
     {#if entry.tags.length}
       <div class="chips" aria-label="Tags atuais">
         {#each entry.tags as tag (tag)}<span class="tag-chip">{tag}</span>{/each}
+      </div>
+    {/if}
+    {#if suggestedTags.length}
+      <div class="suggested-tags" aria-label="Sugestões de tags do catálogo">
+        <span class="suggested-label">Tags existentes:</span>
+        {#each suggestedTags as tag (tag)}
+          <button
+            type="button"
+            class="suggested-chip"
+            onclick={() => appendSuggestedTag(tag)}
+          >+ {tag}</button>
+        {/each}
       </div>
     {/if}
     <div class="field">
@@ -390,7 +441,18 @@
         <ul class="relation-list">
           {#each entry.uses as target (target)}
             <li>
-              <span>{toolName(target)} <small>({target})</small></span>
+              {#if onOpenTool && toolExists(target)}
+                <button
+                  type="button"
+                  class="relation-link"
+                  onclick={() => onOpenTool(target)}
+                >
+                  <span>{toolName(target)} <small>({target})</small></span>
+                  <ExternalLink size={12} aria-hidden="true" />
+                </button>
+              {:else}
+                <span>{toolName(target)} <small>({target})</small></span>
+              {/if}
               <button
                 class="icon-button"
                 type="button"
@@ -422,8 +484,19 @@
         <ul class="relation-list">
           {#each entry.usedBy as source (source)}
             <li>
-              <span>{toolName(source)} <small>({source})</small></span>
-              {#if !tools.some((item) => item.id === source)}<span class="orphan-tag">órfão</span>{/if}
+              {#if onOpenTool && toolExists(source)}
+                <button
+                  type="button"
+                  class="relation-link"
+                  onclick={() => onOpenTool(source)}
+                >
+                  <span>{toolName(source)} <small>({source})</small></span>
+                  <ExternalLink size={12} aria-hidden="true" />
+                </button>
+              {:else}
+                <span>{toolName(source)} <small>({source})</small></span>
+              {/if}
+              {#if !toolExists(source)}<span class="orphan-tag">órfão</span>{/if}
             </li>
           {/each}
         </ul>
@@ -438,6 +511,14 @@
   .org-panel { display: grid; gap: 18px; }
   .org-section { padding: clamp(16px, 2.5vw, 24px); border: 1px solid rgba(58,64,84,.84); border-radius: 14px; background: linear-gradient(145deg, rgba(23,26,34,.94), rgba(19,22,32,.92)); }
   .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+  .head-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .dirty-badge { padding: 2px 8px; border-radius: var(--radius-full); background: var(--color-warning-soft); color: var(--color-warning); font-size: 10px; font-weight: 600; }
+  .suggested-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+  .suggested-label { color: var(--color-text-muted); font-size: 11px; }
+  .suggested-chip { padding: 2px 8px; border: 1px solid var(--color-border); border-radius: var(--radius-full); background: var(--color-surface); color: var(--color-text-muted); font-size: 11px; }
+  .suggested-chip:hover { border-color: rgba(167,139,250,.45); background: var(--color-accent-soft); color: var(--color-text); }
+  .relation-link { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px; border: 0; border-radius: 6px; background: transparent; color: var(--color-text); font: inherit; text-align: left; }
+  .relation-link:hover { color: var(--color-accent-hover); }
   .head-actions { display: flex; gap: 8px; }
   h3 { font-size: 16px; letter-spacing: -.015em; }
   h4 { margin-bottom: 9px; color: var(--color-text); font-size: 10px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; }

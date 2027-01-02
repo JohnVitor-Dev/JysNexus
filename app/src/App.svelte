@@ -69,6 +69,7 @@
   let selectedId = $state<string | null>(null);
   let sidebarCollapsed = $state(false);
   let activeModal = $state<ModalKind | null>(null);
+  let droppedFolderPath = $state<string | null>(null);
   let toasts = $state<Toast[]>([]);
   let nextToastId = 0;
   let pendingG = false;
@@ -144,6 +145,17 @@
       onOrganizationChanged: (nextOrganization) => {
         organization = nextOrganization;
         void refreshRecents();
+      },
+      onDragDrop: (paths) => {
+        if (activeModal !== null || paths.length === 0) return;
+        droppedFolderPath = paths[0];
+        if (paths.length > 1) {
+          addToast(
+            `${paths.length} itens soltos: abrindo o primeiro para catalogação (use Importar em lote para uma pasta pai).`,
+            'info',
+          );
+        }
+        openModal('add-tool');
       },
     }).then((stop) => {
       if (disposed) stop();
@@ -280,6 +292,7 @@
 
   function closeModal(): void {
     activeModal = null;
+    droppedFolderPath = null;
     restoreLastFocus();
   }
 
@@ -704,6 +717,8 @@
               {tools}
               {bindings}
               onBack={goCatalog}
+              onOpenTool={openTool}
+              onOpenPreferences={() => openModal('preferences')}
               onToast={addToast}
               onOrgChange={applyOrganization}
               onToolUpdated={handleToolUpdated}
@@ -755,6 +770,8 @@
           view={catalogView}
           onOpen={openTool}
           onAddTool={() => openModal('add-tool')}
+          onOpenOfficial={() => { selectedId = null; page = 'official'; }}
+          onOpenBatchImport={() => openModal('batch-import')}
           onManageCollections={() => openModal('collections')}
           onOrgChange={applyOrganization}
           onToast={addToast}
@@ -816,9 +833,13 @@
 {#if activeModal === 'add-tool'}
   <AddToolDialog
     {bindings}
+    initialFolderPath={droppedFolderPath}
     onClose={closeModal}
     onSaved={handleToolAdded}
-    onOpenBatchImport={() => openModal('batch-import')}
+    onOpenBatchImport={() => {
+      droppedFolderPath = null;
+      openModal('batch-import');
+    }}
   />
 {/if}
 {#if activeModal === 'batch-import'}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import {
     CheckCircle2,
     FileText,
@@ -22,10 +23,12 @@
 
   let {
     bindings,
+    initialRootPath = null,
     onClose,
     onImported,
   }: {
     bindings: AppBindings;
+    initialRootPath?: string | null;
     onClose: () => void;
     onImported: (tools: Tool[]) => void | Promise<void>;
   } = $props();
@@ -50,6 +53,13 @@
 
   let selectedDrafts = $derived(drafts.filter((draft) => draft.selected));
   let allSelected = $derived(drafts.length > 0 && selectedDrafts.length === drafts.length);
+
+  onMount(() => {
+    if (initialRootPath?.trim()) {
+      rootPath = initialRootPath.trim();
+      void inspectRoot(rootPath);
+    }
+  });
 
   async function pickRootFolder(): Promise<void> {
     error = '';

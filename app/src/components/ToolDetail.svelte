@@ -8,6 +8,7 @@
     Download,
     ExternalLink,
     FolderOpen,
+    FolderSync,
     Globe,
     Link2,
     LoaderCircle,
@@ -56,6 +57,8 @@
     tools,
     bindings,
     onBack,
+    onOpenTool,
+    onOpenPreferences,
     onToast,
     onOrgChange,
     onToolUpdated,
@@ -66,6 +69,8 @@
     tools: Tool[];
     bindings: AppBindings;
     onBack: () => void;
+    onOpenTool?: (id: string) => void;
+    onOpenPreferences?: () => void;
     onToast: (message: string, kind?: 'success' | 'error' | 'info') => void;
     onOrgChange: (view: OrganizationView) => void;
     onToolUpdated: () => void;
@@ -92,6 +97,7 @@
   let activeTab = $state<DetailTab>('overview');
   let favoriteBusy = $state(false);
   let shortcutBusy = $state('');
+  let relocateBusy = $state(false);
   let copiedQuick = $state<'id' | 'dir' | null>(null);
   let editCardOpen = $state(false);
   let menuOpen = $state(false);
@@ -699,9 +705,31 @@
       else if (kind === 'editor') await bindings.api.openToolEditor(tool.id);
       else await bindings.api.openToolTerminal(tool.id);
     } catch (error) {
-      onToast(errorMessage(error), 'error');
+      const msg = errorMessage(error);
+      if ((kind === 'editor' || kind === 'terminal') && /atalho não configurado/i.test(msg)) {
+        onToast(`${msg} Use um preset em 1 clique em Preferências.`, 'info');
+      } else {
+        onToast(msg, 'error');
+      }
     } finally {
       shortcutBusy = '';
+    }
+  }
+
+  async function relocateToolFolder(): Promise<void> {
+    if (relocateBusy) return;
+    try {
+      const picked = await bindings.api.pickFolder();
+      if (!picked) return;
+      relocateBusy = true;
+      await bindings.api.relocateTool(tool.id, picked);
+      onToolUpdated();
+      void loadDoc();
+      void loadActivations();
+    } catch (error) {
+      onToast(`Não foi possível relocalizar: ${errorMessage(error)}`, 'error');
+    } finally {
+      relocateBusy = false;
     }
   }
 
@@ -916,9 +944,20 @@
     </div>
 
     {#if !tool.pathExists}
-      <p class="archived-notice" role="alert">
-        <TriangleAlert size={14} aria-hidden="true" /> Pasta não encontrada no disco: <code>{tool.dir}</code>. A ficha continua preservada no catálogo.
-      </p>
+      <div class="archived-notice missing-notice" role="alert">
+        <span>
+          <TriangleAlert size={14} aria-hidden="true" /> Pasta não encontrada no disco: <code>{tool.dir}</code>. A ficha continua preservada no catálogo.
+        </span>
+        <button
+          class="small-button"
+          type="button"
+          disabled={relocateBusy}
+          onclick={() => void relocateToolFolder()}
+        >
+          <FolderSync size={12} aria-hidden="true" />
+          {relocateBusy ? 'Relocalizando…' : 'Relocalizar pasta…'}
+        </button>
+      </div>
     {/if}
     {#if isArchived}
       <p class="archived-notice" role="note">
@@ -1203,6 +1242,7 @@
         organization={orgView}
         {tools}
         {bindings}
+        {onOpenTool}
         {onToast}
         {onOrgChange}
       />
@@ -1370,7 +1410,8 @@
   .menu-item:hover { background: var(--color-surface-3); }
   .menu-item-remove { color: var(--color-text-muted); }
   .menu-item-remove:hover { background: var(--color-danger-soft); color: var(--color-danger); }
-  .archived-notice { display: flex; align-items: center; gap: 7px; margin: 14px 0 0 70px; padding: 10px 12px; border-radius: 9px; background: var(--color-warning-soft); color: var(--color-warning); font-size: 12px; }
+  .archived-notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: 14px 0 0 70px; padding: 10px 12px; border-radius: 9px; background: var(--color-warning-soft); color: var(--color-warning); font-size: 12px; }
+  .missing-notice > span { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 7px; }
   .archived-notice code { font: 11px var(--font-mono); }
   .tabs { display: flex; gap: 5px; margin-top: 20px; border-bottom: 1px solid var(--color-border); overflow-x: auto; scrollbar-width: none; }
   .tabs::-webkit-scrollbar { display: none; }

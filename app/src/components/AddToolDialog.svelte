@@ -27,12 +27,14 @@
   let {
     bindings,
     editingTool = null,
+    initialFolderPath = null,
     onClose,
     onSaved,
     onOpenBatchImport,
   }: {
     bindings: AppBindings;
     editingTool?: Tool | null;
+    initialFolderPath?: string | null;
     onClose: () => void;
     onSaved: (tool: Tool) => void;
     onOpenBatchImport?: () => void;
@@ -110,6 +112,9 @@
       folderPath = editingTool.dir;
       idTouched = true;
       applyCardToForm(editingTool.card);
+    } else if (initialFolderPath?.trim()) {
+      folderPath = initialFolderPath.trim();
+      void inspect(folderPath);
     }
   });
 

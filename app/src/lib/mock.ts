@@ -1526,6 +1526,11 @@ const mockEvents = {
     handlers.add(wrapped);
     return Promise.resolve(() => handlers.delete(wrapped));
   },
+  onDragDrop(handler: (paths: string[]) => void) {
+    const wrapped: CoreEventHandlers = { onDragDrop: handler };
+    handlers.add(wrapped);
+    return Promise.resolve(() => handlers.delete(wrapped));
+  },
   async subscribe(events: CoreEventHandlers) {
     handlers.add(events);
     return () => handlers.delete(events);

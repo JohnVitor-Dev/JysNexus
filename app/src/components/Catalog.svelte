@@ -1,6 +1,8 @@
 <script lang="ts">
   import {
     FolderOpen,
+    FolderPlus,
+    Package,
     Plus,
     RotateCcw,
     Search,
@@ -36,6 +38,8 @@
     view = { kind: 'all' },
     onOpen,
     onAddTool,
+    onOpenOfficial,
+    onOpenBatchImport,
     onManageCollections,
     onOrgChange,
     onToast,
@@ -48,6 +52,8 @@
     view?: CatalogView;
     onOpen: (id: string) => void;
     onAddTool: () => void;
+    onOpenOfficial?: () => void;
+    onOpenBatchImport?: () => void;
     onManageCollections?: () => void;
     onOrgChange: (view: OrganizationView) => void;
     onToast: (message: string, kind?: 'success' | 'error' | 'info') => void;
@@ -277,10 +283,22 @@
     <div class="empty-state welcome">
       <span class="empty-icon" aria-hidden="true"><Plus size={22} /></span>
       <h3>Seu catálogo ainda está vazio</h3>
-      <p>Adicione uma pasta local para organizar ferramentas, CLIs, MCPs e skills em um só lugar.</p>
-      <button class="empty-cta" type="button" onclick={onAddTool}>
-        <Plus size={15} aria-hidden="true" /> Adicionar ferramenta
-      </button>
+      <p>Adicione uma pasta local, importe várias de uma vez ou instale ferramentas do Catálogo Oficial.</p>
+      <div class="empty-actions">
+        <button class="empty-cta" type="button" onclick={onAddTool}>
+          <Plus size={15} aria-hidden="true" /> Adicionar ferramenta
+        </button>
+        {#if onOpenOfficial}
+          <button class="empty-secondary" type="button" onclick={onOpenOfficial}>
+            <Package size={15} aria-hidden="true" /> Explorar Catálogo Oficial
+          </button>
+        {/if}
+        {#if onOpenBatchImport}
+          <button class="empty-secondary" type="button" onclick={onOpenBatchImport}>
+            <FolderPlus size={15} aria-hidden="true" /> Importar em lote
+          </button>
+        {/if}
+      </div>
     </div>
   {:else}
     {#if showResume}
@@ -988,17 +1006,36 @@
     font-size: 13px;
   }
 
+  .empty-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 9px;
+    margin-top: 6px;
+  }
+
   .empty-cta,
+  .empty-secondary,
   .clear-filters-cta {
     display: inline-flex;
     align-items: center;
     gap: 7px;
     min-height: 38px;
-    margin-top: 6px;
     padding: 0 15px;
     border-radius: 9px;
     font-size: 12px;
     font-weight: 600;
+  }
+
+  .empty-secondary {
+    border: 1px solid var(--color-border);
+    background: var(--color-surface-2);
+    color: var(--color-text);
+  }
+
+  .empty-secondary:hover {
+    border-color: var(--color-border-strong);
+    background: var(--color-surface-3);
   }
 
   .empty-cta {

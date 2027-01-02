@@ -656,6 +656,7 @@ export interface CoreEventHandlers {
   onRunStatus?: (run: RunRecord) => void;
   onOrganizationChanged?: (organization: OrganizationView) => void;
   onUpdateProgress?: (progress: UpdateProgress) => void;
+  onDragDrop?: (paths: string[]) => void;
 }
 
 export const events = {
@@ -679,6 +680,13 @@ export const events = {
     return listen<UpdateProgress>('updater://progress', (event) => handler(event.payload));
   },
 
+  onDragDrop(handler: (paths: string[]) => void): Promise<UnlistenFn> {
+    return listen<{ paths?: string[] }>('tauri://drag-drop', (event) => {
+      const paths = Array.isArray(event.payload?.paths) ? event.payload.paths : [];
+      if (paths.length > 0) handler(paths);
+    });
+  },
+
   /** Registra os listeners de uma vez e devolve uma função para removê-los. */
   async subscribe(handlers: CoreEventHandlers): Promise<() => void> {
     const unlisteners: UnlistenFn[] = [];
@@ -697,6 +705,9 @@ export const events = {
       }
       if (handlers.onUpdateProgress) {
         unlisteners.push(await events.onUpdateProgress(handlers.onUpdateProgress));
+      }
+      if (handlers.onDragDrop) {
+        unlisteners.push(await events.onDragDrop(handlers.onDragDrop));
       }
     } catch (error) {
       for (const unlisten of unlisteners) unlisten();

@@ -61,6 +61,37 @@
   let effectiveUpdate = $derived(localUpdate ?? availableUpdate);
   let anyBusy = $derived(saving || watchedBusy || backupBusy);
 
+  const editorPresets: Array<{ label: string; argv: string[] }> = [
+    { label: 'VS Code', argv: ['code', '{path}'] },
+    { label: 'Cursor', argv: ['cursor', '{path}'] },
+    { label: 'Zed', argv: ['zed', '{path}'] },
+  ];
+
+  const terminalPresets: Array<{ label: string; argv: string[] }> = [
+    { label: 'Windows Terminal', argv: ['wt', '-d', '{path}'] },
+    { label: 'PowerShell', argv: ['pwsh', '-NoExit', '-WorkingDirectory', '{path}'] },
+    { label: 'GNOME Terminal', argv: ['gnome-terminal', '--working-directory={path}'] },
+    { label: 'Konsole', argv: ['konsole', '--workdir', '{path}'] },
+  ];
+
+  function applyPreset(kind: 'editor' | 'terminal', argv: string[]): void {
+    formError = '';
+    const serialized = JSON.stringify(argv);
+    if (kind === 'editor') editorArgv = serialized;
+    else terminalArgv = serialized;
+  }
+
+  async function pickExecutablePreset(kind: 'editor' | 'terminal'): Promise<void> {
+    formError = '';
+    try {
+      const picked = await bindings.api.pickExecutableFile();
+      if (!picked) return;
+      applyPreset(kind, [picked, '{path}']);
+    } catch (error) {
+      formError = errorMessage(error);
+    }
+  }
+
   onMount(async () => {
     try {
       const [preferences, version, folders] = await Promise.all([
@@ -428,24 +459,58 @@
         (se ausente, a pasta é adicionada ao final). Deixe vazio para desativar. No Windows use
         executáveis nativos (<code>.exe</code>/<code>.com</code>).
       </p>
-      <label class="field">
-        <span>Argumentos do editor (JSON)</span>
+      <div class="field">
+        <label for="pref-editor-argv">Argumentos do editor (JSON)</label>
+        <div class="preset-row" role="group" aria-label="Presets de editor">
+          {#each editorPresets as preset (preset.label)}
+            <button
+              type="button"
+              class="preset-chip"
+              disabled={anyBusy}
+              onclick={() => applyPreset('editor', preset.argv)}
+            >{preset.label}</button>
+          {/each}
+          <button
+            type="button"
+            class="preset-chip"
+            disabled={anyBusy}
+            onclick={() => void pickExecutablePreset('editor')}
+          >Escolher executável…</button>
+        </div>
         <input
+          id="pref-editor-argv"
           type="text"
           bind:value={editorArgv}
           placeholder={JSON.stringify(['code', '{path}'])}
           aria-label="Argumentos do editor (JSON)"
         />
-      </label>
-      <label class="field">
-        <span>Argumentos do terminal (JSON)</span>
+      </div>
+      <div class="field">
+        <label for="pref-terminal-argv">Argumentos do terminal (JSON)</label>
+        <div class="preset-row" role="group" aria-label="Presets de terminal">
+          {#each terminalPresets as preset (preset.label)}
+            <button
+              type="button"
+              class="preset-chip"
+              disabled={anyBusy}
+              onclick={() => applyPreset('terminal', preset.argv)}
+            >{preset.label}</button>
+          {/each}
+          <button
+            type="button"
+            class="preset-chip"
+            disabled={anyBusy}
+            onclick={() => void pickExecutablePreset('terminal')}
+          >Escolher executável…</button>
+        </div>
         <input
+          id="pref-terminal-argv"
           type="text"
           bind:value={terminalArgv}
           placeholder={JSON.stringify(['wt', '-d', '{path}'])}
           aria-label="Argumentos do terminal (JSON)"
         />
-      </label>
+      </div>
       {#if formError}<p class="form-error" role="alert">{formError}</p>{/if}
       <footer class="form-actions">
         <button class="button secondary" type="button" onclick={onClose} disabled={anyBusy}>Cancelar</button>
@@ -488,6 +553,10 @@
   .lead { padding: 13px 14px; border: 1px solid rgba(96,165,250,.16); border-radius: 10px; background: rgba(96,165,250,.06); color: var(--color-text-muted); font-size: 12px; line-height: 1.65; }
   .lead code { padding: 1px 4px; border-radius: 4px; background: var(--color-surface-2); font: 10px var(--font-mono); }
   .field { display: grid; gap: 7px; color: var(--color-text-muted); font-size: 12px; }
+  .preset-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .preset-chip { min-height: 26px; padding: 0 9px; border: 1px solid var(--color-border); border-radius: var(--radius-full); background: var(--color-surface); color: var(--color-text-muted); font-size: 11px; font-weight: 500; }
+  .preset-chip:hover:not(:disabled) { border-color: rgba(167,139,250,.45); background: var(--color-accent-soft); color: var(--color-text); }
+  .preset-chip:disabled { opacity: .45; cursor: not-allowed; }
   .field input { min-height: 40px; padding: 7px 9px; border: 1px solid var(--color-border-strong); border-radius: 8px; background: rgba(15,17,23,.72); color: var(--color-text); font: 11px var(--font-mono); }
   .field input:focus { border-color: var(--color-accent-hover); box-shadow: 0 0 0 3px rgba(139,92,246,.11); outline: none; }
   .form-error { padding: 10px 12px; border: 1px solid rgba(248,113,113,.25); border-radius: 9px; background: var(--color-danger-soft); color: var(--color-danger); font-size: 12px; }
