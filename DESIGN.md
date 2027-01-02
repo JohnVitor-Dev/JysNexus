@@ -139,24 +139,27 @@ Estados nunca dependem só de cor: avisos e erros usam ícone, rótulo ou texto 
   `secondary` (superfície `--color-surface` / `--color-surface-2`); altura mínima 35–38px, raio `--radius-sm`/`--radius-md`, texto
   12px com peso 600. Botões de ícone usam alvo de 32–36px.
 - **Navegação lateral (`App.svelte`):** sidebar recolhível (`248px` / `64px`) organizada em blocos:
-  **Visões** (`Todas`, `Favoritas`, `Recentes` com contadores), **Tipos** (`App`, `CLI`, `MCP`, `Skill`, `Outro` com contadores),
-  **Coleções** (lista clicável + ação `+` para `CollectionsDialog`) e **Manutenção** no rodapé (`Problemas` com badge, `Órfãos`
-  junto de `Problemas` apenas quando houver, `Preferências` abrindo o diálogo modal existente, `Atalhos de teclado` e `Recolher menu`).
+  **Visões** (`Todas`, `Favoritas`, `Recentes` com contadores, além de `Catálogo Oficial` e `Onde está ativo` sempre acessíveis em 1 clique), **Tipos** (`App`, `CLI`, `MCP`, `Skill`, `Outro` com contadores),
+  **Coleções** (lista clicável + ação `+` para `CollectionsDialog`) e **Manutenção** no rodapé (`Atualizar` quando houver versão disponível, `Problemas` com badge, `Órfãos`
+  junto de `Problemas` apenas quando houver, `Preferências` abrindo o diálogo modal existente, `Atalhos de teclado`, `Recolher menu` e exibição discreta da versão `v{appVersion}`).
   Item ativo usa `--color-accent-soft`, borda roxa suave e filete interno roxo à esquerda (`inset 2px 0`).
-- **Topbar:** breadcrumb clicável (`Catálogo` ou `Catálogo / Nome da ferramenta`), gatilho de busca global (`Ctrl K`)
+- **Topbar:** breadcrumb clicável (`Catálogo` ou `Catálogo / Nome da ferramenta`), rótulo contextual para as páginas (`Catálogo`, `Catálogo Oficial`, `Onde está ativo`, `Problemas`, `Órfãos`), gatilho de busca global (`Ctrl K`)
   e ação primária única `+ Adicionar ferramenta`.
 - **Tela inicial (`Catalog.svelte`):** cabeçalho compacto da visão ativa, faixa compacta **Retomar** (somente na visão `Todas`
   quando sem busca nem filtros, combinando favoritas e recentes sem duplicatas), barra de filtro local (`Filtrar nesta visão…`)
-  com painel expansível de filtros (`Usuário`, `Status`, `Tag` e `Mostrar arquivadas`), cards enxutos com bordas reduzidas e
+  com seletor de ordenação (`Nome (A–Z)`, `Status`, `Tipo`, `Recentes`) e painel expansível de filtros (`Usuário`, `Status`, `Tag` e `Mostrar arquivadas`), cards enxutos com bordas reduzidas (incluindo badge `Pasta ausente` quando `!tool.pathExists`) e
   estados vazios distintos (catálogo vazio com CTA `Adicionar ferramenta` sem filtros visíveis; busca sem resultado com `Limpar filtros`).
-- **Página da ferramenta (`ToolDetail.svelte`):** ação primária única no cabeçalho (prioridade `Rodar` > `Abrir` > `Instalar`),
-  demais ações como secundárias, atalhos de ambiente (`Pasta`, `Editor`, `Terminal`), menu `⋯` agrupando `Editar ficha` e
-  `Remover do catálogo` (destaque vermelho apenas na confirmação modal), e leitura Markdown limitada a `68ch` nos parágrafos.
-- **Adicionar / Editar ferramenta (`AddToolDialog.svelte`):** formulário em 2 camadas (Pasta com inspeção automática ao escolher/colar/Enter +
-  Identidade mínima visível; `Detalhes opcionais` e `Ações opcionais` em acordeões com rótulos em pt-BR e validação inline de JSON MCP).
-  O campo legado `category` é incorporado automaticamente a `tags` na leitura/migração sem perda de dados.
+- **Catálogo Oficial (`OfficialStore.svelte`):** visão dedicada acessível em *Visões* (`Catálogo Oficial`) para navegar pelas ferramentas e skills curadas do autor (`tools/catalog.json`), com busca por texto, chips horizontais por categoria (`Todas` + categorias do índice), badges de `Destaque` e `Instalada`, ação secundária `Abrir no catálogo` quando já instalada e ação primária `Instalar localmente` abrindo modal de confirmação que exibe o destino exato (pasta padrão `<pasta de dados do JysNexus>/installed-tools/<categoria>/<id>` ou pasta escolhida via `Escolher pasta…`) e informa que nenhum `jys.json` será criado dentro da pasta instalada.
+- **Onde está ativo (`IntegrationsView.svelte`):** matriz global acessível em *Visões* (`Onde está ativo`) listando ferramentas com capacidades MCP/Skill e registros órfãos do ledger, com contadores de integrações ativas e com atenção, filtros por agente (`Todos`, `OpenCode`, `GitHub Copilot`, `Cursor`, `Claude Code`, `Agentes (.agents)`) e por estado (`Todas`, `Ativas`, `Com atenção`), ações diretas de aplicar/instalar/remover com diálogo de confirmação explícito e atalho `Abrir ferramenta`.
+- **Página da ferramenta (`ToolDetail.svelte`) e Logs (`ToolLogsPanel.svelte`):** ação primária única no cabeçalho (prioridade `Rodar` > `Abrir` > `Instalar`),
+  demais ações como secundárias, cópia rápida de ID (`Copiar ID`) e caminho da pasta (`Copiar pasta`) com feedback imediato, atalhos de ambiente (`Abrir pasta`, `Abrir no editor`, `Abrir terminal`), menu `⋯` agrupando `Editar ficha` (para fontes `external`) e
+  `Remover do catálogo` (destaque vermelho apenas na confirmação modal), e leitura Markdown limitada a `68ch` nos parágrafos. Na confirmação de execução de comandos, exibe o executável fixo, campo editável de argumentos com botão `Restaurar padrão` e pré-visualização completa do comando + `cwd` (sempre sem shell). Na seção de integrações, cobre os 5 agentes de IA preservando os rótulos claros por agente e ocultando ações MCP indisponíveis (`Indisponível` para Claude Code e Agentes `.agents`). Na aba **Logs**, inclui seletor de **Histórico** (até 50 execuções recentes com data/hora, ação, status e código de saída) e botão **Copiar logs** em texto puro.
+- **Adicionar / Editar ferramenta (`AddToolDialog.svelte`) e Importação em lote (`BatchImportDialog.svelte`):** formulário em 2 camadas (Pasta com inspeção automática ao escolher/colar/Enter +
+  Identidade mínima visível; `Detalhes opcionais` e `Ações opcionais` em acordeões com rótulos em pt-BR e validação inline de JSON MCP), com acesso direto a `Importar em lote…`. `BatchImportDialog.svelte` inspeciona subpastas imediatas de uma pasta raiz (até 200 candidatas), marca se possuem `jys.json`, `README` ou `SKILL.md`, permite selecionar/desmarcar e editar `Nome`, `Id` e `Tipo` antes de catalogar em lote sem escrever nas pastas.
+- **Problemas (`Problems.svelte`):** exibe resumo de erros/avisos e ações práticas por código: para `missing_path`, oferece `Relocalizar pasta…` e `Remover do catálogo` (com confirmação explícita); para erros de ficha/leitura/duplicata (`read_error`, `invalid_json`, `schema_error`, `legacy_schema_v1`, `missing_manifest`, `duplicate_id`, `missing_docs`), oferece `Abrir pasta` e `Ver ferramenta` quando aplicável.
+- **Preferências (`PreferencesDialog.svelte`):** além dos atalhos externos (`shortcut.editor.argv` e `shortcut.terminal.argv`) e verificação de atualizações, inclui a seção **Pastas vigiadas** (lista e adicionar/remover até 16 pastas) e **Backup e portabilidade** (`Exportar backup…` e `Importar backup…` com resumo prévio de ferramentas, pastas vigiadas, coleções, caminhos ausentes/conflitantes e escolha explícita entre `Mesclar` e `Substituir`).
 - **Busca rápida (`CommandPalette.svelte`):** diálogo modal aberto por `Ctrl+K`/`Cmd+K`;
-  navegação por `↑`/`↓`, `Enter` abre, `Esc` fecha; busca ferramentas e ações; origem do
+  navegação por `↑`/`↓`, `Enter` abre, `Esc` fecha; busca ferramentas e ações (incluindo `Importar ferramentas em lote`, `Ir para Catálogo Oficial`, `Ir para Onde está ativo`, `Abrir Preferências` e `Verificar atualizações`); origem do
   resultado é exibida; o item ativo recebe `aria-selected` e destaque visual (borda e
   gradiente roxo suave).
 - **Diálogos (`ModalFrame.svelte`):** `<dialog>` modal com `aria-modal`, cabeçalho fixo,
@@ -184,6 +187,8 @@ Atalhos globais (`App.svelte`), documentados no próprio app em "Atalhos de tecl
 | Atalho | Ação |
 | --- | --- |
 | `Ctrl+K` / `Cmd+K` | Abrir/fechar busca rápida |
+| `Ctrl+,` / `Cmd+,` | Abrir/fechar preferências |
+| `Ctrl+Shift+R` / `Cmd+Shift+R` | Reescanear catálogo |
 | `?` | Abrir ajuda de atalhos (quando não se está digitando) |
 | `g`, depois `h` | Voltar ao catálogo (janela de 900ms) |
 | `Esc` | Fechar diálogo, busca ou ajuda |
