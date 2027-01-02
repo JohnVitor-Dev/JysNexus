@@ -229,6 +229,31 @@
     return formatArgv([program, ...args]);
   });
 
+  const recentArgPresets = $derived.by(() => {
+    if (confirmModal?.kind !== 'run') return [];
+    const seen = new Set<string>([confirmModal.defaultArgsText.trim()]);
+    const presets: string[] = [];
+    for (const item of runs) {
+      if (item.action !== confirmModal.action) continue;
+      const formatted = formatArgv(item.command.args).trim();
+      if (!formatted || seen.has(formatted)) continue;
+      seen.add(formatted);
+      presets.push(formatted);
+      if (presets.length >= 4) break;
+    }
+    return presets;
+  });
+
+  async function copyCardJson(): Promise<void> {
+    try {
+      const payload = JSON.stringify({ schemaVersion: 2, ...tool.card }, null, 2);
+      await navigator.clipboard.writeText(payload);
+      onToast('Ficha jys.json copiada para a área de transferência.', 'success');
+    } catch {
+      onToast('Não foi possível copiar a ficha jys.json.', 'error');
+    }
+  }
+
   onMount(() => {
     void loadDoc();
     if (hasExecutableAction) void loadLatestRun();
@@ -928,6 +953,17 @@
               <button
                 type="button"
                 role="menuitem"
+                class="menu-item"
+                onclick={() => {
+                  menuOpen = false;
+                  void copyCardJson();
+                }}
+              >
+                <Copy size={14} aria-hidden="true" /> Copiar jys.json
+              </button>
+              <button
+                type="button"
+                role="menuitem"
                 class="menu-item menu-item-remove"
                 onclick={() => {
                   menuOpen = false;
@@ -1305,6 +1341,19 @@
             aria-label="Argumentos do comando"
             placeholder="Sem argumentos adicionais"
           />
+          {#if recentArgPresets.length > 0}
+            <div class="recent-args" aria-label="Últimos argumentos usados">
+              <span class="recent-args-label">Recentes:</span>
+              {#each recentArgPresets as preset (preset)}
+                <button
+                  type="button"
+                  class="recent-arg-chip"
+                  disabled={actionBusy}
+                  onclick={() => (runArgsText = preset)}
+                ><code>{preset}</code></button>
+              {/each}
+            </div>
+          {/if}
         </div>
         <div class="confirm-info"><span>Comando</span><code>{resolvedRunPreview}</code></div>
         <div class="confirm-info"><span>Diretório</span><code>{confirmModal.cwd}</code></div>
@@ -1429,6 +1478,11 @@
   .remove-integrations-warning { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid rgba(251,191,36,.3); border-radius: 9px; background: var(--color-warning-soft); color: var(--color-warning); font-size: 12px; }
   .remove-integrations-warning p { display: flex; align-items: center; gap: 6px; margin: 0; }
   .remove-integrations-check { display: flex; align-items: center; gap: 7px; color: var(--color-text); cursor: pointer; }
+  .recent-args { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+  .recent-args-label { color: var(--color-text-muted); font-size: 11px; }
+  .recent-arg-chip { max-width: 100%; padding: 2px 8px; border: 1px solid var(--color-border); border-radius: var(--radius-full); background: var(--color-surface); color: var(--color-text-muted); font-size: 11px; }
+  .recent-arg-chip:hover:not(:disabled) { border-color: rgba(167,139,250,.45); background: var(--color-accent-soft); color: var(--color-text); }
+  .recent-arg-chip code { font: 11px var(--font-mono); overflow-wrap: anywhere; }
   .action-card { padding: clamp(16px, 2.5vw, 24px); border: 1px solid var(--color-border); border-radius: 14px; background: var(--color-surface); }
   .action-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 15px; }
   h3 { font-size: 16px; letter-spacing: -.01em; }

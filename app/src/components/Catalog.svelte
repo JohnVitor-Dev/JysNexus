@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import {
     FolderOpen,
     FolderPlus,
@@ -36,6 +37,9 @@
     recents,
     bindings,
     view = { kind: 'all' },
+    filterState,
+    onFilterStateChange,
+    activeIntegrationCounts = {},
     onOpen,
     onAddTool,
     onOpenOfficial,
@@ -50,6 +54,25 @@
     recents: RecentTool[];
     bindings: AppBindings;
     view?: CatalogView;
+    filterState?: {
+      query: string;
+      userFilter: UserType | 'all';
+      statusFilter: ToolStatus | 'all';
+      tagFilter: string;
+      showArchived: boolean;
+      sortBy: 'name' | 'status' | 'type' | 'recents';
+      filtersOpen: boolean;
+    };
+    onFilterStateChange?: (next: {
+      query: string;
+      userFilter: UserType | 'all';
+      statusFilter: ToolStatus | 'all';
+      tagFilter: string;
+      showArchived: boolean;
+      sortBy: 'name' | 'status' | 'type' | 'recents';
+      filtersOpen: boolean;
+    }) => void;
+    activeIntegrationCounts?: Record<string, number>;
     onOpen: (id: string) => void;
     onAddTool: () => void;
     onOpenOfficial?: () => void;
@@ -61,14 +84,27 @@
 
   type SortBy = 'name' | 'status' | 'type' | 'recents';
 
-  let query = $state('');
-  let userFilter = $state<UserType | 'all'>('all');
-  let statusFilter = $state<ToolStatus | 'all'>('all');
-  let tagFilter = $state('all');
-  let showArchived = $state(false);
-  let sortBy = $state<SortBy>('name');
-  let filtersOpen = $state(false);
+  const initialFilter = untrack(() => filterState);
+  let query = $state(initialFilter?.query ?? '');
+  let userFilter = $state<UserType | 'all'>(initialFilter?.userFilter ?? 'all');
+  let statusFilter = $state<ToolStatus | 'all'>(initialFilter?.statusFilter ?? 'all');
+  let tagFilter = $state(initialFilter?.tagFilter ?? 'all');
+  let showArchived = $state(initialFilter?.showArchived ?? false);
+  let sortBy = $state<SortBy>(initialFilter?.sortBy ?? 'name');
+  let filtersOpen = $state(initialFilter?.filtersOpen ?? false);
   let favoriteBusy = $state('');
+
+  $effect(() => {
+    onFilterStateChange?.({
+      query,
+      userFilter,
+      statusFilter,
+      tagFilter,
+      showArchived,
+      sortBy,
+      filtersOpen,
+    });
+  });
 
   const entryFor = (id: string) => organization?.tools[id];
   const statusFor = (tool: Tool): ToolStatus => entryFor(tool.id)?.status ?? tool.status ?? 'development';
@@ -460,6 +496,14 @@
               <span class="meta-text">{toolTypeLabels[tool.type]}</span>
               <span class="meta-dot" aria-hidden="true">·</span>
               <span class="status-badge" data-status={statusFor(tool)}>{toolStatusLabels[statusFor(tool)]}</span>
+              {#if (activeIntegrationCounts[tool.id] ?? 0) > 0}
+                <span
+                  class="active-int-badge"
+                  title={`${activeIntegrationCounts[tool.id]} integração(ões) ativa(s) no projeto atual`}
+                >
+                  Ativa ({activeIntegrationCounts[tool.id]})
+                </span>
+              {/if}
               {#if tagsFor(tool).length > 0}
                 <span class="tag-list" aria-label="Tags">
                   {#each tagsFor(tool).slice(0, 3) as tag (tag)}
@@ -953,6 +997,16 @@
     flex-wrap: wrap;
     gap: 5px;
     margin-left: auto;
+  }
+
+  .active-int-badge {
+    padding: 2px 7px;
+    border-radius: var(--radius-full);
+    background: var(--color-success-soft);
+    color: var(--color-success);
+    font-size: 10px;
+    font-weight: 600;
+    white-space: nowrap;
   }
 
   .tag-chip {

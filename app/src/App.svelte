@@ -31,8 +31,10 @@
     RecentTool,
     Tool,
     ToolSnapshot,
+    ToolStatus,
     ToolType,
     UpdateInfo,
+    UserType,
   } from './lib/api';
   import { errorMessage } from './lib/api';
   import { defaultBindings, type AppBindings } from './lib/bindings';
@@ -66,6 +68,24 @@
   let scanning = $state(false);
   let page = $state<Page>('catalog');
   let catalogView = $state<CatalogView>({ kind: 'all' });
+  let catalogFilterState = $state<{
+    query: string;
+    userFilter: UserType | 'all';
+    statusFilter: ToolStatus | 'all';
+    tagFilter: string;
+    showArchived: boolean;
+    sortBy: 'name' | 'status' | 'type' | 'recents';
+    filtersOpen: boolean;
+  }>({
+    query: '',
+    userFilter: 'all',
+    statusFilter: 'all',
+    tagFilter: 'all',
+    showArchived: false,
+    sortBy: 'name',
+    filtersOpen: false,
+  });
+  let activeIntegrationCounts = $state<Record<string, number>>({});
   let selectedId = $state<string | null>(null);
   let sidebarCollapsed = $state(false);
   let activeModal = $state<ModalKind | null>(null);
@@ -193,6 +213,7 @@
       recents = recentList;
       appVersion = version;
       loadError = '';
+      void refreshActiveIntegrationCounts();
       void checkUpdatesSilently();
     } catch (error) {
       loadError = errorMessage(error);
@@ -237,6 +258,21 @@
       recents = await bindings.api.getRecentTools();
     } catch {
       // Recents são opcionais; falha não deve interromper a UI.
+    }
+  }
+
+  async function refreshActiveIntegrationCounts(): Promise<void> {
+    try {
+      const summaries = await bindings.api.listAllActivations();
+      const next: Record<string, number> = {};
+      for (const summary of summaries) {
+        if (!summary.inCatalog) continue;
+        const count = summary.activations.filter((item) => item.state === 'active').length;
+        if (count > 0) next[summary.toolId] = count;
+      }
+      activeIntegrationCounts = next;
+    } catch {
+      // Indicador discreto; falha não interrompe a UI.
     }
   }
 
@@ -376,6 +412,7 @@
   function goCatalog(): void {
     selectedId = null;
     page = 'catalog';
+    void refreshActiveIntegrationCounts();
   }
 
   function handleGlobalKeydown(event: KeyboardEvent): void {
@@ -768,6 +805,9 @@
           {recents}
           {bindings}
           view={catalogView}
+          filterState={catalogFilterState}
+          onFilterStateChange={(next) => (catalogFilterState = next)}
+          {activeIntegrationCounts}
           onOpen={openTool}
           onAddTool={() => openModal('add-tool')}
           onOpenOfficial={() => { selectedId = null; page = 'official'; }}
@@ -794,6 +834,15 @@
     searchCatalog={(query, includeArchived) => bindings.api.searchCatalog(query, includeArchived)}
     onClose={closeModal}
     onOpenTool={(id) => { openTool(id); closeModal(); }}
+    onOpenToolFolder={(id) => {
+      void bindings.api.openToolFolder(id).catch((error) => {
+        addToast(`Não foi possível abrir a pasta: ${errorMessage(error)}`, 'error');
+      });
+    }}
+    onSelectCollection={(collectionId) => {
+      selectCatalogView({ kind: 'collection', id: collectionId });
+      closeModal();
+    }}
     actions={[
       { id: 'rescan', title: 'Reescanear ferramentas', detail: 'Atualizar o catálogo local', icon: 'rescan', run: () => { closeModal(); void rescan(); } },
       { id: 'add-tool', title: 'Adicionar ferramenta', detail: 'Catalogar uma pasta existente no computador', icon: 'new', run: () => openModal('add-tool') },

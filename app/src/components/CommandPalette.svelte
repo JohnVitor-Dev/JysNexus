@@ -3,6 +3,7 @@
   import {
     ArrowDownToLine,
     ArrowUpRight,
+    Folder,
     FolderPlus,
     Package,
     Plug,
@@ -11,7 +12,7 @@
     Settings,
     Wrench,
   } from 'lucide-svelte';
-  import type { OrganizationView, SearchHit, Tool } from '../lib/api';
+  import type { Collection, OrganizationView, SearchHit, Tool } from '../lib/api';
   import { normalizeText, searchableToolText, toolTypeLabels, trapFocus } from '../lib/presentation';
 
   type Action = {
@@ -27,6 +28,8 @@
     searchCatalog,
     onClose,
     onOpenTool,
+    onOpenToolFolder,
+    onSelectCollection,
     actions,
   }: {
     tools: Tool[];
@@ -34,6 +37,8 @@
     searchCatalog?: (query: string, includeArchived: boolean) => Promise<SearchHit[]>;
     onClose: () => void;
     onOpenTool: (id: string) => void;
+    onOpenToolFolder?: (id: string) => void;
+    onSelectCollection?: (collectionId: string) => void;
     actions: Action[];
   } = $props();
 
@@ -76,10 +81,20 @@
       .map(({ tool, hit }) => ({ tool, hit }));
   });
 
+  let matchingCollections = $derived<Collection[]>(
+    onSelectCollection && organization?.collections.length
+      ? organization.collections.filter(
+          (col) =>
+            !query ||
+            normalizeText(`${col.name} ${col.description} ${col.id}`).includes(normalizeText(query)),
+        )
+      : [],
+  );
+
   let matchingActions = $derived(
     actions.filter((action) => !query || normalizeText(`${action.title} ${action.detail}`).includes(normalizeText(query))),
   );
-  let resultCount = $derived(toolResults.length + matchingActions.length);
+  let resultCount = $derived(toolResults.length + matchingCollections.length + matchingActions.length);
 
   $effect(() => {
     const currentQuery = query.trim();
@@ -127,12 +142,26 @@
   }
 
   function choose(index: number): void {
-    if (index < toolResults.length) onOpenTool(toolResults[index].tool.id);
-    else matchingActions[index - toolResults.length]?.run();
+    if (index < toolResults.length) {
+      onOpenTool(toolResults[index].tool.id);
+    } else if (index < toolResults.length + matchingCollections.length) {
+      const col = matchingCollections[index - toolResults.length];
+      if (col) onSelectCollection?.(col.id);
+    } else {
+      matchingActions[index - toolResults.length - matchingCollections.length]?.run();
+    }
   }
 
   function handleKeydown(event: KeyboardEvent): void {
     trapFocus(event, event.currentTarget instanceof HTMLElement ? event.currentTarget : null);
+    if ((event.ctrlKey || event.metaKey) && event.key.toLocaleLowerCase() === 'o') {
+      if (activeIndex < toolResults.length && onOpenToolFolder) {
+        event.preventDefault();
+        onOpenToolFolder(toolResults[activeIndex].tool.id);
+        onClose();
+      }
+      return;
+    }
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       activeIndex = resultCount ? (activeIndex + 1) % resultCount : 0;
@@ -191,13 +220,30 @@
           <ArrowUpRight size={14} aria-hidden="true" />
         </button>
       {/each}
-      {#each matchingActions as action, index (action.id)}
+      {#each matchingCollections as collection, index (collection.id)}
         <button
           class={activeIndex === toolResults.length + index ? 'result active' : 'result'}
           type="button"
           role="option"
           aria-selected={activeIndex === toolResults.length + index}
           onclick={() => chooseAndClose(toolResults.length + index)}
+        >
+          <span class="result-mark"><Folder size={15} aria-hidden="true" /></span>
+          <span class="result-copy">
+            <strong>{collection.name}</strong>
+            <small>{collection.description || 'Abrir coleção no catálogo'}</small>
+          </span>
+          <span class="result-kind">Coleção</span>
+          <ArrowUpRight size={14} aria-hidden="true" />
+        </button>
+      {/each}
+      {#each matchingActions as action, index (action.id)}
+        <button
+          class={activeIndex === toolResults.length + matchingCollections.length + index ? 'result active' : 'result'}
+          type="button"
+          role="option"
+          aria-selected={activeIndex === toolResults.length + matchingCollections.length + index}
+          onclick={() => chooseAndClose(toolResults.length + matchingCollections.length + index)}
         >
           <span class="result-mark">
             {#if action.icon === 'rescan'}<RotateCw size={15} />
@@ -215,7 +261,12 @@
       {/each}
       {#if !resultCount && !searching}<p class="no-results">Nenhum resultado para "{query}".</p>{/if}
     </div>
-    <footer class="palette-footer"><span><kbd>↑</kbd><kbd>↓</kbd> navegar</span><span><kbd>Enter</kbd> abrir</span><span><kbd>Esc</kbd> fechar</span></footer>
+    <footer class="palette-footer">
+      <span><kbd>↑</kbd><kbd>↓</kbd> navegar</span>
+      <span><kbd>Enter</kbd> abrir</span>
+      {#if onOpenToolFolder}<span><kbd>Ctrl+O</kbd> pasta</span>{/if}
+      <span><kbd>Esc</kbd> fechar</span>
+    </footer>
   </dialog>
 </div>
 
