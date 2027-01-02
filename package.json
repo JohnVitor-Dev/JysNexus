@@ -11,6 +11,8 @@
     "build": "npm run build --workspace app",
     "check": "npm run check --workspace app",
     "test": "npm run test --workspace app",
+    "clean:tools": "node -e \"const fs=require('fs'),p=require('path');function clean(d){if(!fs.existsSync(d))return;for(const e of fs.readdirSync(d,{withFileTypes:true})){const f=p.join(d,e.name);if(e.isDirectory()){if(e.name==='__pycache__')fs.rmSync(f,{recursive:true,force:true});else clean(f);}else if(e.name.endsWith('.pyc')||e.name.endsWith('.pyo'))fs.rmSync(f,{force:true});}}clean('tools');\"",
+    "prepare:tauri": "npm run clean:tools && npm run build --workspace app",
     "tauri": "tauri"
   },
   "devDependencies": {

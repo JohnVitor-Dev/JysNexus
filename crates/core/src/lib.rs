@@ -568,33 +568,71 @@ impl Core {
         if trimmed.is_empty() {
             return Err(CoreError::CwdInvalid("caminho vazio".into()));
         }
+        if trimmed.contains('\0') {
+            return Err(CoreError::InvalidArgs(
+                "caminho contém caractere NUL".into(),
+            ));
+        }
         let raw = Path::new(trimmed);
-        let candidate = if raw.is_absolute() {
+        let is_abs = raw.is_absolute();
+        if !is_abs
+            && raw.components().any(|component| {
+                matches!(
+                    component,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
+            })
+        {
+            return Err(CoreError::InvalidArgs(format!(
+                "caminho relativo fora do workspace não permitido: {trimmed}"
+            )));
+        }
+        let candidate = if is_abs {
             raw.to_path_buf()
         } else {
             self.config.workspace_dir.join(raw)
         };
-        if candidate.is_dir() {
-            return dunce::canonicalize(&candidate).map_err(|err| {
+        let resolved = if candidate.is_dir() {
+            dunce::canonicalize(&candidate).map_err(|err| {
                 CoreError::CwdInvalid(format!("pasta inacessível ({}): {err}", candidate.display()))
-            });
-        }
-        if candidate.is_file() {
-            if let Some(parent) = candidate.parent() {
-                if parent.is_dir() {
-                    return dunce::canonicalize(parent).map_err(|err| {
-                        CoreError::CwdInvalid(format!(
-                            "pasta inacessível ({}): {err}",
-                            parent.display()
-                        ))
-                    });
-                }
+            })?
+        } else if candidate.is_file() {
+            let parent = candidate.parent().ok_or_else(|| {
+                CoreError::CwdInvalid(format!("pasta não encontrada: {}", candidate.display()))
+            })?;
+            if !parent.is_dir() {
+                return Err(CoreError::CwdInvalid(format!(
+                    "pasta não encontrada: {}",
+                    candidate.display()
+                )));
+            }
+            dunce::canonicalize(parent).map_err(|err| {
+                CoreError::CwdInvalid(format!("pasta inacessível ({}): {err}", parent.display()))
+            })?
+        } else {
+            return Err(CoreError::CwdInvalid(format!(
+                "pasta não encontrada: {}",
+                candidate.display()
+            )));
+        };
+
+        if !is_abs {
+            let ws_canon = dunce::canonicalize(&self.config.workspace_dir).map_err(|err| {
+                CoreError::CwdInvalid(format!(
+                    "workspace inacessível ({}): {err}",
+                    self.config.workspace_dir.display()
+                ))
+            })?;
+            if !resolved.starts_with(&ws_canon) {
+                return Err(CoreError::InvalidArgs(format!(
+                    "caminho relativo escapa do workspace: {trimmed}"
+                )));
             }
         }
-        Err(CoreError::CwdInvalid(format!(
-            "pasta não encontrada: {}",
-            candidate.display()
-        )))
+
+        Ok(resolved)
     }
 
     // --- Backup e Portabilidade ---
@@ -1240,6 +1278,60 @@ mod tests {
         let snapshot = core.list_tools().await.unwrap();
         assert_eq!(snapshot.tools.len(), 1);
         assert_eq!(snapshot.tools[0].id, "minha-cli");
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn resolve_issue_folder_rejeita_traversal_e_aceita_relativo_e_absoluto() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path().join("workspace");
+        let tool_dir = ws.join("tools").join("cli").join("scriptorium");
+        let outside_dir = root.path().join("OutsideSecret");
+        std::fs::create_dir_all(&tool_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        std::fs::write(tool_dir.join("jys.json"), b"{}").unwrap();
+
+        let core = Core::open(CoreConfig {
+            workspace_dir: ws.clone(),
+            tools_dir: ws.join("tools"),
+            data_dir: ws.join("data"),
+            official_tools_dir: None,
+        })
+        .await
+        .unwrap();
+
+        let err = core.resolve_issue_folder("../OutsideSecret").unwrap_err();
+        assert_eq!(err.code(), "invalid_args");
+
+        let err_nested = core
+            .resolve_issue_folder("tools/../../OutsideSecret")
+            .unwrap_err();
+        assert_eq!(err_nested.code(), "invalid_args");
+
+        #[cfg(windows)]
+        {
+            let err_root = core.resolve_issue_folder("\\OutsideSecret").unwrap_err();
+            assert_eq!(err_root.code(), "invalid_args");
+            let err_drive = core.resolve_issue_folder("C:OutsideSecret").unwrap_err();
+            assert_eq!(err_drive.code(), "invalid_args");
+        }
+
+        let resolved_rel = core.resolve_issue_folder("tools/cli/scriptorium").unwrap();
+        assert_eq!(resolved_rel, dunce::canonicalize(&tool_dir).unwrap());
+
+        let resolved_file_parent = core
+            .resolve_issue_folder("tools/cli/scriptorium/jys.json")
+            .unwrap();
+        assert_eq!(
+            resolved_file_parent,
+            dunce::canonicalize(&tool_dir).unwrap()
+        );
+
+        let resolved_abs = core
+            .resolve_issue_folder(outside_dir.to_str().unwrap())
+            .unwrap();
+        assert_eq!(resolved_abs, dunce::canonicalize(&outside_dir).unwrap());
+
         core.shutdown().await;
     }
 }
