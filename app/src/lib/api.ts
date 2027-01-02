@@ -129,7 +129,7 @@ export interface AddToolInput {
   useInternalManifest?: boolean;
 }
 
-export type DocSource = 'readme' | 'skill' | 'generated';
+export type DocSource = 'readme' | 'skill' | 'notes' | 'none';
 
 export interface ToolDoc {
   toolId: string;

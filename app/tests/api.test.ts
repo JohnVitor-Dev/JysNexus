@@ -5,8 +5,10 @@ import {
   activationStateLabels,
   agentLabels,
   agentValues,
+  formatArgv,
   formatDateTime,
   formatRunSummary,
+  parseCommandInput,
   toolSourceLabels,
 } from '../src/lib/presentation';
 
@@ -131,6 +133,30 @@ describe('api & mock: paridade e novos contratos v0.2.0', () => {
     const afterRemove = await mockApi.listAllActivations();
     const orphanSummary = afterRemove.find((item) => item.toolId === 'exemplo-mcp');
     expect(orphanSummary?.inCatalog).toBe(false);
+    expect(orphanSummary?.activations).toHaveLength(1);
+    expect(orphanSummary?.activations[0]).toMatchObject({
+      agent: 'cursor',
+      kind: 'mcp',
+      state: 'modified',
+      available: false,
+      message: 'ferramenta ausente do catálogo (registro órfão no ledger)',
+    });
+  });
+
+  it('assume useInternalManifest = true por padrão em addTool e addToolsBatch', async () => {
+    const added = await mockApi.addTool({
+      path: 'C:/projetos/default-internal',
+      card: { id: 'default-internal', name: 'Default Internal', type: 'cli' },
+    });
+    expect(added.source).toBe('internal');
+
+    const batchCreated = await mockApi.addToolsBatch([
+      {
+        path: 'C:/projetos/batch-internal',
+        card: { id: 'batch-internal', name: 'Batch Internal', type: 'other' },
+      },
+    ]);
+    expect(batchCreated[0].source).toBe('internal');
   });
 
   it('executa ação com argsOverride preservando program/cwd e registra histórico de execuções', async () => {
@@ -275,5 +301,30 @@ describe('presentation: rótulos e formatação v0.2.0', () => {
       endedAt: '2027-01-02T10:30:01Z',
     });
     expect(summary).toContain('run · Concluída (código 0)');
+  });
+
+  it('preserva round-trip de formatArgv/parseCommandInput e entradas Windows digitadas por humanos', () => {
+    const edgeCases: string[][] = [
+      ['C:\\dir\\'],
+      ["it's \"a\"\\b\\"],
+      ['', 'arg'],
+      ['   '],
+      ['[]'],
+      ['["a"]'],
+      ["['a']"],
+    ];
+    for (const argv of edgeCases) {
+      expect(parseCommandInput(formatArgv(argv))).toEqual(argv);
+    }
+
+    expect(parseCommandInput('python "C:\\Program Files\\app.py" --flag')).toEqual([
+      'python',
+      'C:\\Program Files\\app.py',
+      '--flag',
+    ]);
+    expect(parseCommandInput('python C:\\tools\\script.py')).toEqual([
+      'python',
+      'C:\\tools\\script.py',
+    ]);
   });
 });

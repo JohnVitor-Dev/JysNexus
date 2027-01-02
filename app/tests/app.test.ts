@@ -777,4 +777,58 @@ describe('interface do JysNexus (v2 — Catálogo)', () => {
     fireEvent.keyDown(window, { key: ',', ctrlKey: true });
     expect(await screen.findByRole('dialog', { name: 'Preferências' })).toBeInTheDocument();
   });
+
+  it('exibe fonte Notas da ficha e estado vazio explícito para DocSource notes/none', async () => {
+    const readToolDoc = vi
+      .fn()
+      .mockResolvedValueOnce({
+        toolId: 'exemplo-app',
+        source: 'notes' as const,
+        content: 'Notas internas da ferramenta.',
+      })
+      .mockResolvedValueOnce({
+        toolId: 'exemplo-cli',
+        source: 'none' as const,
+        content: '',
+      });
+    const bindings = createBindings({ readToolDoc });
+
+    render(App, { props: { bindings } });
+    await screen.findByRole('heading', { name: 'Todas as ferramentas' });
+
+    await userEvent.click(screen.getByRole('button', { name: 'Abrir Exemplo App' }));
+    await userEvent.click(await screen.findByRole('tab', { name: 'Documentação' }));
+    expect(await screen.findByText('Fonte: Notas da ficha')).toBeInTheDocument();
+    expect(screen.getByText('Notas internas da ferramenta.')).toBeInTheDocument();
+    expect(screen.queryByText(/Fonte: gerada/)).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Voltar ao catálogo' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Abrir Exemplo CLI' }));
+    await userEvent.click(await screen.findByRole('tab', { name: 'Documentação' }));
+    expect(await screen.findByText('Sem documentação disponível')).toBeInTheDocument();
+    expect(screen.queryByText(/Fonte: gerada/)).not.toBeInTheDocument();
+  });
+
+  it('mantém foco no ModalFrame incluindo botão Fechar em KeyboardHelp e restaura foco ao fechar', async () => {
+    render(App);
+    await screen.findByRole('heading', { name: 'Todas as ferramentas' });
+
+    const helpTrigger = screen.getByRole('button', { name: 'Atalhos de teclado' });
+    helpTrigger.focus();
+    await userEvent.click(helpTrigger);
+
+    const dialog = await screen.findByRole('dialog', { name: 'Atalhos de teclado' });
+    const closeBtn = within(dialog).getByRole('button', { name: 'Fechar diálogo' });
+    const okBtn = within(dialog).getByRole('button', { name: 'Entendi' });
+    expect(okBtn).toHaveFocus();
+
+    await userEvent.tab();
+    expect(closeBtn).toHaveFocus();
+
+    await userEvent.click(closeBtn);
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Atalhos de teclado' })).not.toBeInTheDocument(),
+    );
+    await waitFor(() => expect(helpTrigger).toHaveFocus());
+  });
 });

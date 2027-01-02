@@ -143,7 +143,7 @@
   .summary { max-width: 820px; color: var(--color-text-muted); font-size: 13px; line-height: 1.6; white-space: pre-wrap; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .chips span { padding: 4px 9px; border-radius: var(--radius-full); background: var(--color-accent-soft); color: var(--color-accent-hover); font-size: 10px; }
-  .meta { color: var(--color-text-faint); font-size: 11px; }
+  .meta { color: var(--color-text-muted); font-size: 11px; }
   .orphan-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; padding-top: 13px; border-top: 1px solid var(--color-border); }
   .orphan-actions label { min-width: min(100%, 260px); flex: 1; }
   .orphan-actions select { width: 100%; min-height: 38px; padding: 7px 10px; border: 1px solid var(--color-border-strong); border-radius: 8px; background: var(--color-bg-elevated); color: var(--color-text); font-size: 12px; }

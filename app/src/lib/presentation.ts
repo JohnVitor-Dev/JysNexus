@@ -121,7 +121,16 @@ export function searchableToolText(tool: Tool): string {
 
 export function formatArgv(command: string[]): string {
   return command
-    .map((part) => (/\s/.test(part) ? JSON.stringify(part) : part))
+    .map((part) => {
+      if (part === '') return "''";
+      const needsQuoting = /[\s'"\\]/.test(part) || part.startsWith('[');
+      if (!needsQuoting) return part;
+      if (!part.includes("'")) {
+        return `'${part}'`;
+      }
+      const escaped = part.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      return `"${escaped}"`;
+    })
     .join(' ');
 }
 
@@ -141,23 +150,46 @@ export function parseCommandInput(raw: string): string[] {
   const tokens: string[] = [];
   let current = '';
   let quote: '"' | "'" | null = null;
+  let inToken = false;
+
   for (let i = 0; i < trimmed.length; i += 1) {
     const ch = trimmed[i];
-    if (quote) {
-      if (ch === quote) quote = null;
-      else current += ch;
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+      } else {
+        current += ch;
+      }
+    } else if (quote === '"') {
+      if (ch === '\\' && i + 1 < trimmed.length) {
+        const next = trimmed[i + 1];
+        if (next === '\\' || next === '"') {
+          current += next;
+          i += 1;
+          continue;
+        }
+      }
+      if (ch === '"') {
+        quote = null;
+      } else {
+        current += ch;
+      }
     } else if (ch === '"' || ch === "'") {
       quote = ch;
+      inToken = true;
     } else if (/\s/.test(ch)) {
-      if (current) {
+      if (inToken) {
         tokens.push(current);
         current = '';
+        inToken = false;
       }
     } else {
       current += ch;
+      inToken = true;
     }
   }
-  if (current) tokens.push(current);
+
+  if (inToken) tokens.push(current);
   return tokens;
 }
 

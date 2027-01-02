@@ -25,6 +25,7 @@
     ActionKind,
     ActivationStatus,
     AgentId,
+    DocSource,
     LogEntry,
     OrganizationView,
     RunRecord,
@@ -121,7 +122,7 @@
 
   // Markdown renderizado (sanitizado)
   let docHtml = $state('');
-  let docSource = $state('');
+  let docSource = $state<DocSource>('none');
   let docLoading = $state(false);
   let docError = $state('');
   let notesHtml = $state('');
@@ -1101,8 +1102,17 @@
           <div class="loading"><LoaderCircle size={18} class="spin" /> Carregando documentação…</div>
         {:else if docError}
           <div class="inline-error" role="alert"><CircleAlert size={17} />{docError}<button type="button" onclick={loadDoc}>Tentar novamente</button></div>
+        {:else if docSource === 'none' || !docHtml.trim()}
+          <article class="action-card empty-actions" aria-label="Documentação vazia">
+            <h3>Sem documentação disponível</h3>
+            <p class="muted">
+              Esta ferramenta não possui <code>README.md</code>, <code>SKILL.md</code> nem notas na ficha.
+            </p>
+          </article>
         {:else}
-          <div class="doc-source"><span>Fonte: {docSource === 'readme' ? 'README.md' : docSource === 'skill' ? 'SKILL.md' : 'gerada'}</span></div>
+          <div class="doc-source">
+            <span>Fonte: {docSource === 'readme' ? 'README.md' : docSource === 'skill' ? 'SKILL.md' : 'Notas da ficha'}</span>
+          </div>
           <article class="markdown" aria-label="Documentação da ferramenta">{@html docHtml}</article>
         {/if}
       </div>

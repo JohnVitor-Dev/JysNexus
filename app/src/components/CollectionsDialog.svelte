@@ -156,7 +156,7 @@
   .dot { width: 11px; height: 11px; flex: 0 0 auto; border-radius: 50%; }
   .collection-copy { display: grid; gap: 3px; min-width: 0; flex: 1; font-size: 13px; }
   .collection-copy span { color: var(--color-text-muted); font-size: 12px; line-height: 1.45; }
-  .collection-copy small { color: var(--color-text-faint); font: 10px var(--font-mono); }
+  .collection-copy small { color: var(--color-text-muted); font: 10px var(--font-mono); }
   .collection-actions { display: flex; align-items: center; gap: 5px; }
   .icon-button { display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--color-text-muted); }
   .icon-button:hover { border-color: var(--color-border); color: var(--color-text); }

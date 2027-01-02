@@ -1,35 +1,25 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { trapFocus } from '../lib/presentation';
   import ModalFrame from './ModalFrame.svelte';
 
   let { onClose }: { onClose: () => void } = $props();
-  let dialog: HTMLElement;
-  onMount(() => dialog?.focus());
-  function handleKeydown(event: KeyboardEvent) {
-    trapFocus(event, dialog);
-    if (event.key === 'Escape') onClose();
-  }
 </script>
 
-<div role="presentation" onkeydown={handleKeydown}>
-  <ModalFrame title="Atalhos de teclado" onClose={onClose}>
-    <div bind:this={dialog} class="help-content" tabindex="-1">
-      <p>Use estes atalhos para navegar rapidamente pelo JysNexus.</p>
-      <dl>
-        <div><dt><kbd>Ctrl</kbd> + <kbd>K</kbd></dt><dd>Abrir busca rápida</dd></div>
-        <div><dt><kbd>Ctrl</kbd> + <kbd>,</kbd></dt><dd>Abrir preferências</dd></div>
-        <div><dt><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>R</kbd></dt><dd>Reescanear catálogo</dd></div>
-        <div><dt><kbd>?</kbd></dt><dd>Mostrar esta ajuda</dd></div>
-        <div><dt><kbd>G</kbd>, depois <kbd>H</kbd></dt><dd>Voltar ao catálogo</dd></div>
-        <div><dt><kbd>Esc</kbd></dt><dd>Fechar diálogo ou busca</dd></div>
-        <div><dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>Navegar pelos resultados da busca</dd></div>
-        <div><dt><kbd>Enter</kbd></dt><dd>Abrir o item selecionado</dd></div>
-      </dl>
-      <button class="button primary" type="button" onclick={onClose}>Entendi</button>
-    </div>
-  </ModalFrame>
-</div>
+<ModalFrame title="Atalhos de teclado" onClose={onClose}>
+  <div class="help-content">
+    <p>Use estes atalhos para navegar rapidamente pelo JysNexus.</p>
+    <dl>
+      <div><dt><kbd>Ctrl</kbd> + <kbd>K</kbd></dt><dd>Abrir busca rápida</dd></div>
+      <div><dt><kbd>Ctrl</kbd> + <kbd>,</kbd></dt><dd>Abrir preferências</dd></div>
+      <div><dt><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>R</kbd></dt><dd>Reescanear catálogo</dd></div>
+      <div><dt><kbd>?</kbd></dt><dd>Mostrar esta ajuda</dd></div>
+      <div><dt><kbd>G</kbd>, depois <kbd>H</kbd></dt><dd>Voltar ao catálogo</dd></div>
+      <div><dt><kbd>Esc</kbd></dt><dd>Fechar diálogo ou busca</dd></div>
+      <div><dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>Navegar pelos resultados da busca</dd></div>
+      <div><dt><kbd>Enter</kbd></dt><dd>Abrir o item selecionado</dd></div>
+    </dl>
+    <button class="button primary" type="button" onclick={onClose}>Entendi</button>
+  </div>
+</ModalFrame>
 
 <style>
   .help-content { padding: 20px 22px 22px; }

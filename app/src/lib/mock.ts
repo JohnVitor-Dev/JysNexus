@@ -668,11 +668,24 @@ const mockApi: typeof realApi = {
   async readToolDoc(toolId: string): Promise<ToolDoc> {
     const tool = tools.find((item) => item.id === toolId);
     if (!tool) throw new Error('Ferramenta não encontrada.');
-    const content =
-      tool.type === 'skill'
-        ? '# Exemplo Skill\n\nLeia os arquivos relevantes e apresente um resumo conciso.'
-        : `# ${tool.name}\n\n${tool.description || 'Sem descrição.'}\n\nEsta documentação é fornecida pelo ambiente de demonstração.`;
-    return { toolId, source: tool.type === 'skill' ? 'skill' : 'readme', content };
+    if (tool.type === 'skill') {
+      return {
+        toolId,
+        source: 'skill',
+        content: '# Exemplo Skill\n\nLeia os arquivos relevantes e apresente um resumo conciso.',
+      };
+    }
+    if (tool.source === 'workspace' && tool.id !== 'exemplo-app') {
+      return {
+        toolId,
+        source: 'readme',
+        content: `# ${tool.name}\n\n${tool.description || 'Sem descrição.'}\n\nEsta documentação é fornecida pelo ambiente de demonstração.`,
+      };
+    }
+    if (tool.notes.trim()) {
+      return { toolId, source: 'notes', content: tool.notes };
+    }
+    return { toolId, source: 'none', content: '' };
   },
   async pickFolder(): Promise<string | null> {
     return 'C:/projetos/meu-script';
@@ -688,7 +701,7 @@ const mockApi: typeof realApi = {
     if (tools.some((tool) => tool.id === id)) {
       throw { code: 'duplicate_id', message: 'Já existe uma ferramenta com esse id no catálogo.' };
     }
-    const source: ToolSource = input.useInternalManifest ? 'internal' : 'external';
+    const source: ToolSource = (input.useInternalManifest ?? true) ? 'internal' : 'external';
     const created = buildTool({ ...input.card, id }, input.path.trim(), source, true);
     tools = [...tools, created];
     emitWorkspace();
@@ -840,8 +853,16 @@ const mockApi: typeof realApi = {
       if (toolId && !knownIds.has(toolId)) orphanIds.add(toolId);
     }
     for (const orphanId of [...orphanIds].sort()) {
-      const list = await mockApi.listActivations(orphanId);
-      if (list.some((item) => item.state !== 'inactive')) {
+      const list = (await mockApi.listActivations(orphanId))
+        .filter((item) => item.state !== 'inactive')
+        .map((item) => ({
+          ...item,
+          state: 'modified' as const,
+          available: false,
+          message: 'ferramenta ausente do catálogo (registro órfão no ledger)',
+          snippet: null,
+        }));
+      if (list.length > 0) {
         summaries.push({
           toolId: orphanId,
           toolName: orphanId,
@@ -1243,7 +1264,7 @@ const mockApi: typeof realApi = {
         throw { code: 'duplicate_id', message: `Já existe uma ferramenta com id "${id}".` };
       }
       seenIds.add(id);
-      const source: ToolSource = input.useInternalManifest ? 'internal' : 'external';
+      const source: ToolSource = (input.useInternalManifest ?? true) ? 'internal' : 'external';
       created.push(buildTool({ ...input.card, id }, cleanPath(input.path), source, true));
     }
     tools = [...tools, ...created];

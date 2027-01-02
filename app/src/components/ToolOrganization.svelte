@@ -477,7 +477,7 @@
   .pending-list { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
   .pending-check { display: flex; align-items: center; min-height: 30px; gap: 8px; color: var(--color-text-muted); font-size: 12px; }
   .pending-check input { width: 16px; height: 16px; accent-color: var(--color-accent); }
-  .pending-check .done { color: var(--color-text-faint); text-decoration: line-through; }
+  .pending-check .done { color: var(--color-text-muted); text-decoration: line-through; }
   .pending-edit { display: grid; gap: 8px; }
   .pending-row { display: flex; align-items: center; gap: 7px; }
   .pending-row input[type='text'] { flex: 1; min-width: 0; min-height: 33px; padding: 6px 8px; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-bg-elevated); color: var(--color-text); }
@@ -486,7 +486,7 @@
   .relation-block:first-of-type { padding-top: 0; margin-top: 0; border-top: 0; }
   .relation-list { display: grid; gap: 8px; margin: 0 0 9px; padding: 0; list-style: none; }
   .relation-list li { display: flex; align-items: center; justify-content: space-between; min-height: 40px; gap: 9px; padding: 6px 11px; border: 1px solid rgba(58,64,84,.8); border-radius: 9px; background: rgba(15,17,23,.48); font-size: 12px; }
-  .relation-list small { color: var(--color-text-faint); font: 10px var(--font-mono); }
+  .relation-list small { color: var(--color-text-muted); font: 10px var(--font-mono); }
   .relation-add { display: flex; gap: 9px; }
   .relation-add select { flex: 1; min-width: 0; }
   .orphan-tag { padding: 1px 6px; border-radius: 4px; background: var(--color-warning-soft); color: var(--color-warning); font-size: 9px; }

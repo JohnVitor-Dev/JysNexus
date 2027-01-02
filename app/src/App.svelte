@@ -264,7 +264,13 @@
   }
 
   function restoreLastFocus(): void {
-    queueMicrotask(() => restoreFocus?.focus());
+    const target = restoreFocus;
+    restoreFocus = null;
+    queueMicrotask(() => {
+      if (target?.isConnected && !document.querySelector('dialog[open]')) {
+        target.focus();
+      }
+    });
   }
 
   function openModal(kind: ModalKind): void {
@@ -333,6 +339,7 @@
     await refreshCatalogAfterMutation();
     page = 'catalog';
     selectedId = null;
+    restoreLastFocus();
     addToast(
       `${created.length} ${created.length === 1 ? 'ferramenta importada' : 'ferramentas importadas'} para o catálogo.`,
       'success',

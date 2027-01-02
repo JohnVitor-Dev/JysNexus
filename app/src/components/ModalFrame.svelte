@@ -20,10 +20,25 @@
   let dialogElement: HTMLDialogElement;
 
   onMount(() => {
+    const previousFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const firstFocusable = dialogElement?.querySelector<HTMLElement>(
       'input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled):not(.dialog-close-btn)',
     );
     (firstFocusable ?? dialogElement)?.focus();
+    return () => {
+      queueMicrotask(() => {
+        const openDialogs = document.querySelectorAll('dialog[open]');
+        const topDialog = openDialogs.length ? openDialogs[openDialogs.length - 1] : null;
+        if (
+          previousFocus &&
+          previousFocus.isConnected &&
+          (!topDialog || topDialog.contains(previousFocus))
+        ) {
+          previousFocus.focus();
+        }
+      });
+    };
   });
 
   function requestClose(): void {
