@@ -89,3 +89,62 @@ pub fn resolve_app_paths(data_dir: &Path, is_debug: bool, repo_root: Option<&Pat
         data_dir: data_dir.to_path_buf(),
     }
 }
+
+fn has_official_catalog(dir: &Path) -> bool {
+    dir.join("catalog.json").is_file()
+}
+
+/// Ordem de precedência para o Catálogo Oficial do autor (§2.1):
+/// 1. `JYSNEXUS_OFFICIAL_TOOLS_DIR` (se não vazia, com trim);
+/// 2. `<resource_dir>/official-tools` (se contiver `catalog.json`);
+/// 3. `<repo_root>/tools` em debug (se contiver `catalog.json`);
+/// 4. `<workspace_dir>/tools` fallback (se contiver `catalog.json`).
+pub fn resolve_official_tools_dir_with(
+    explicit_env: Option<&str>,
+    resource_dir: Option<&Path>,
+    is_debug: bool,
+    repo_root: Option<&Path>,
+    workspace_dir: &Path,
+) -> Option<PathBuf> {
+    if let Some(raw) = explicit_env {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    if let Some(res_dir) = resource_dir {
+        let candidate = res_dir.join("official-tools");
+        if has_official_catalog(&candidate) {
+            return Some(candidate);
+        }
+    }
+    if is_debug {
+        if let Some(root) = repo_root {
+            let candidate = root.join("tools");
+            if has_official_catalog(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    let fallback = workspace_dir.join("tools");
+    if has_official_catalog(&fallback) {
+        return Some(fallback);
+    }
+    None
+}
+
+/// Resolve `official_tools_dir` a partir do ambiente atual e de `resource_dir`/`workspace_dir`.
+pub fn resolve_official_tools_dir(
+    resource_dir: Option<&Path>,
+    workspace_dir: &Path,
+) -> Option<PathBuf> {
+    let env_value = std::env::var("JYSNEXUS_OFFICIAL_TOOLS_DIR").ok();
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent();
+    resolve_official_tools_dir_with(
+        env_value.as_deref(),
+        resource_dir,
+        cfg!(debug_assertions),
+        repo_root,
+        workspace_dir,
+    )
+}

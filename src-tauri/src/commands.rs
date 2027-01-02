@@ -3,8 +3,10 @@
 use crate::state::AppState;
 use jysnexus_core::error::CoreError;
 use jysnexus_core::model::{
-    ActivationStatus, AddToolInput, Agent, FolderInspection, RecentTool, RunActionRequest,
-    RunLogEntry, RunRecord, Tool, ToolCard, ToolDoc, ToolSnapshot,
+    ActivationStatus, AddToolInput, Agent, BackupImportMode, BackupImportResult, BackupSummary,
+    BatchInspection, FolderInspection, InstallOfficialToolInput, OfficialCatalogView, RecentTool,
+    RunActionRequest, RunLogEntry, RunRecord, Tool, ToolActivationSummary, ToolCard, ToolDoc,
+    ToolSnapshot,
 };
 use jysnexus_core::organization::{
     CollectionInput, OrganizationView, SearchHit, ToolOrgPatch, ToolPageInput,
@@ -358,4 +360,194 @@ pub async fn open_tool_terminal(
 ) -> Result<(), CoreError> {
     let _ = state.core().await?.open_tool_terminal(&tool_id).await?;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Catálogo oficial, pastas vigiadas, lote e diagnóstico (v0.2.0)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn list_official_catalog(
+    state: State<'_, AppState>,
+) -> Result<OfficialCatalogView, CoreError> {
+    state.core().await?.list_official_catalog().await
+}
+
+#[tauri::command]
+pub async fn install_official_tool(
+    input: InstallOfficialToolInput,
+    state: State<'_, AppState>,
+) -> Result<Tool, CoreError> {
+    state.core().await?.install_official_tool(input).await
+}
+
+#[tauri::command]
+pub async fn list_all_activations(
+    state: State<'_, AppState>,
+) -> Result<Vec<ToolActivationSummary>, CoreError> {
+    state.core().await?.list_all_activations().await
+}
+
+#[tauri::command]
+pub async fn list_tool_runs(
+    tool_id: String,
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<Vec<RunRecord>, CoreError> {
+    state.core().await?.list_tool_runs(&tool_id, limit).await
+}
+
+#[tauri::command]
+pub async fn list_watched_folders(state: State<'_, AppState>) -> Result<Vec<String>, CoreError> {
+    let folders = state.core().await?.list_watched_folders().await?;
+    Ok(folders
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect())
+}
+
+#[tauri::command]
+pub async fn add_watched_folder(
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, CoreError> {
+    let folders = state
+        .core()
+        .await?
+        .add_watched_folder(Path::new(&path))
+        .await?;
+    Ok(folders
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect())
+}
+
+#[tauri::command]
+pub async fn remove_watched_folder(
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, CoreError> {
+    let folders = state
+        .core()
+        .await?
+        .remove_watched_folder(Path::new(&path))
+        .await?;
+    Ok(folders
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect())
+}
+
+#[tauri::command]
+pub async fn inspect_batch_folder(
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<BatchInspection, CoreError> {
+    state
+        .core()
+        .await?
+        .inspect_batch_folder(Path::new(&path))
+        .await
+}
+
+#[tauri::command]
+pub async fn add_tools_batch(
+    inputs: Vec<AddToolInput>,
+    state: State<'_, AppState>,
+) -> Result<Vec<Tool>, CoreError> {
+    state.core().await?.add_tools_batch(inputs).await
+}
+
+#[tauri::command]
+pub async fn relocate_tool(
+    tool_id: String,
+    new_path: String,
+    state: State<'_, AppState>,
+) -> Result<Tool, CoreError> {
+    state
+        .core()
+        .await?
+        .relocate_tool(&tool_id, Path::new(&new_path))
+        .await
+}
+
+#[tauri::command]
+pub async fn open_path_folder(
+    path: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), CoreError> {
+    let dir = state.core().await?.resolve_issue_folder(&path)?;
+    app.opener()
+        .open_path(dir.to_string_lossy().into_owned(), None::<&str>)
+        .map_err(|err| CoreError::Internal(format!("não foi possível abrir a pasta: {err}")))
+}
+
+// ---------------------------------------------------------------------------
+// Arquivos nativos e backup/portabilidade (v0.2.0)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn pick_save_file(
+    default_name: Option<String>,
+    app: tauri::AppHandle,
+) -> Result<Option<String>, CoreError> {
+    tokio::task::spawn_blocking(move || {
+        let mut dialog = app
+            .dialog()
+            .file()
+            .add_filter("Backup JysNexus", &["json"]);
+        if let Some(name) = default_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            dialog = dialog.set_file_name(name);
+        }
+        dialog.blocking_save_file().map(|path| path.to_string())
+    })
+    .await
+    .map_err(|err| internal("pick_save_file", err))
+}
+
+#[tauri::command]
+pub async fn pick_open_file(app: tauri::AppHandle) -> Result<Option<String>, CoreError> {
+    tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .add_filter("Backup JysNexus", &["json"])
+            .blocking_pick_file()
+            .map(|path| path.to_string())
+    })
+    .await
+    .map_err(|err| internal("pick_open_file", err))
+}
+
+#[tauri::command]
+pub async fn export_backup(
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<BackupSummary, CoreError> {
+    state.core().await?.export_backup(Path::new(&path)).await
+}
+
+#[tauri::command]
+pub async fn inspect_backup(
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<BackupSummary, CoreError> {
+    state.core().await?.inspect_backup(Path::new(&path)).await
+}
+
+#[tauri::command]
+pub async fn import_backup(
+    path: String,
+    mode: BackupImportMode,
+    state: State<'_, AppState>,
+) -> Result<BackupImportResult, CoreError> {
+    state
+        .core()
+        .await?
+        .import_backup(Path::new(&path), mode)
+        .await
 }

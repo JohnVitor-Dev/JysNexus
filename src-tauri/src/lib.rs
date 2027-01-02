@@ -53,6 +53,7 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("jysnexus"));
+            let resource_dir = app.path().resource_dir().ok();
             let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .parent()
                 .map(|path| path.to_path_buf());
@@ -70,21 +71,27 @@ pub fn run() {
                         repo_root.as_deref(),
                     );
                     let _ = std::fs::create_dir_all(&resolved.data_dir);
-                    resolved
+                    let official_tools_dir = paths::resolve_official_tools_dir(
+                        resource_dir.as_deref(),
+                        &resolved.workspace_dir,
+                    );
+                    (resolved, official_tools_dir)
                 })
                 .await
                 {
-                    Ok(resolved) => resolved,
+                    Ok(result) => result,
                     Err(err) => {
                         eprintln!("[jysnexus] falha ao resolver caminhos do app: {err}");
                         state.set_error(err.to_string());
                         return;
                     }
                 };
+                let (resolved, official_tools_dir) = resolved;
                 let config = CoreConfig {
                     workspace_dir: resolved.workspace_dir,
                     tools_dir: resolved.tools_dir,
                     data_dir: resolved.data_dir,
+                    official_tools_dir,
                 };
                 match Core::open(config).await {
                     Ok(core) => {
@@ -143,6 +150,22 @@ pub fn run() {
             commands::open_tool_folder,
             commands::open_tool_editor,
             commands::open_tool_terminal,
+            commands::list_official_catalog,
+            commands::install_official_tool,
+            commands::list_all_activations,
+            commands::list_tool_runs,
+            commands::list_watched_folders,
+            commands::add_watched_folder,
+            commands::remove_watched_folder,
+            commands::inspect_batch_folder,
+            commands::add_tools_batch,
+            commands::relocate_tool,
+            commands::open_path_folder,
+            commands::pick_save_file,
+            commands::pick_open_file,
+            commands::export_backup,
+            commands::inspect_backup,
+            commands::import_backup,
             updater::get_app_version,
             updater::check_for_update,
             updater::install_update,
