@@ -3,6 +3,7 @@
 //! Núcleo do JysNexus, sem qualquer dependência de Tauri. A casca desktop (`src-tauri`) e um
 //! futuro servidor web consomem esta fachada. Contratos: `docs/arquitetura.md` e `docs/jys-json.md`.
 
+pub mod backup;
 pub mod catalog;
 pub mod discovery;
 pub mod error;
@@ -11,6 +12,7 @@ pub mod integrations;
 mod jsonc;
 pub mod manifest;
 pub mod model;
+pub mod official_store;
 pub mod organization;
 pub mod paths;
 pub mod state;
@@ -40,6 +42,7 @@ pub struct Core {
     organization_lock: Arc<Mutex<()>>,
     integrations_lock: Arc<Mutex<()>>,
     watcher: Mutex<Option<watcher::WatcherHandle>>,
+    watcher_tx: tokio::sync::mpsc::UnboundedSender<()>,
     watcher_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     organization_watcher: Mutex<Option<watcher::WatcherHandle>>,
     organization_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -60,6 +63,11 @@ impl Core {
 
         let (events, _) = broadcast::channel(2048);
         let runs = execution::RunManager::new(store.clone(), events.clone())?;
+        let (change_tx, mut change_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+
+        let initial_watched = catalog::load_catalog(&config.data_dir)
+            .map(|c| c.watched_folders)
+            .unwrap_or_default();
 
         let core = Arc::new(Self {
             snapshot: RwLock::new(ToolSnapshot::empty(config.tools_dir.clone())),
@@ -71,22 +79,13 @@ impl Core {
             organization_lock: Arc::new(Mutex::new(())),
             integrations_lock: Arc::new(Mutex::new(())),
             watcher: Mutex::new(None),
+            watcher_tx: change_tx,
             watcher_task: Mutex::new(None),
             organization_watcher: Mutex::new(None),
             organization_task: Mutex::new(None),
         });
 
-        let (change_tx, mut change_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-        match watcher::spawn_watcher(&core.config.tools_dir, WATCH_DEBOUNCE, move || {
-            let _ = change_tx.send(());
-        }) {
-            Ok(handle) => {
-                *core.watcher.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
-            }
-            Err(err) => {
-                eprintln!("[jysnexus] watcher indisponível: {err}");
-            }
-        }
+        core.refresh_tools_watcher_with(&initial_watched);
 
         let weak = Arc::downgrade(&core);
         let task = tokio::spawn(async move {
@@ -146,6 +145,29 @@ impl Core {
 
     pub fn store(&self) -> &Arc<state::Store> {
         &self.store
+    }
+
+    fn refresh_tools_watcher_with(&self, watched_folders: &[PathBuf]) {
+        let mut guard = self.watcher.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mut previous) = guard.take() {
+            previous.stop();
+        }
+        let tx = self.watcher_tx.clone();
+        match watcher::spawn_multi_watcher(
+            &self.config.tools_dir,
+            watched_folders,
+            WATCH_DEBOUNCE,
+            move || {
+                let _ = tx.send(());
+            },
+        ) {
+            Ok(handle) => {
+                *guard = Some(handle);
+            }
+            Err(err) => {
+                eprintln!("[jysnexus] watcher indisponível: {err}");
+            }
+        }
     }
 
     /// Assina os eventos do core (mudanças no catálogo, logs e status de execução).
@@ -359,6 +381,279 @@ impl Core {
             .map_err(|err| CoreError::Internal(format!("leitura de documentação falhou: {err}")))?
     }
 
+    // --- Catálogo Oficial, Pastas Vigiadas, Lote e Relocalização ---
+
+    pub async fn list_official_catalog(&self) -> Result<OfficialCatalogView> {
+        let snapshot = self.list_tools().await?;
+        let official_dir = self.config.official_tools_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            official_store::list_official_catalog(official_dir.as_deref(), &snapshot.tools)
+        })
+        .await
+        .map_err(|err| CoreError::Internal(format!("list_official_catalog falhou: {err}")))
+    }
+
+    pub async fn install_official_tool(&self, input: InstallOfficialToolInput) -> Result<Tool> {
+        let snapshot = self.list_tools().await?;
+        let official_dir = self.config.official_tools_dir.clone();
+        let data_dir = self.config.data_dir.clone();
+        let lock = self.catalog_lock.clone();
+        let tool_id = input.tool_id.clone();
+
+        tokio::task::spawn_blocking(move || {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            official_store::install_official_tool(
+                official_dir.as_deref(),
+                &data_dir,
+                &snapshot.tools,
+                input,
+            )
+        })
+        .await
+        .map_err(|err| CoreError::Internal(format!("install_official_tool falhou: {err}")))??;
+
+        let updated = self.rescan_and_emit().await?;
+        updated
+            .tools
+            .into_iter()
+            .find(|t| t.id == tool_id)
+            .ok_or_else(|| CoreError::ToolNotFound(tool_id))
+    }
+
+    pub async fn list_watched_folders(&self) -> Result<Vec<PathBuf>> {
+        let data_dir = self.config.data_dir.clone();
+        let lock = self.catalog_lock.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            catalog::list_watched_folders(&data_dir)
+        })
+        .await
+        .map_err(|err| CoreError::Internal(format!("list_watched_folders falhou: {err}")))?
+    }
+
+    pub async fn add_watched_folder(&self, path: &Path) -> Result<Vec<PathBuf>> {
+        let data_dir = self.config.data_dir.clone();
+        let path = path.to_path_buf();
+        let lock = self.catalog_lock.clone();
+        let folders = tokio::task::spawn_blocking(move || {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            catalog::add_watched_folder(&data_dir, &path)
+        })
+        .await
+        .map_err(|err| CoreError::Internal(format!("add_watched_folder falhou: {err}")))??;
+
+        self.refresh_tools_watcher_with(&folders);
+        let _ = self.rescan_and_emit().await?;
+        Ok(folders)
+    }
+
+    pub async fn remove_watched_folder(&self, path: &Path) -> Result<Vec<PathBuf>> {
+        let data_dir = self.config.data_dir.clone();
+        let path = path.to_path_buf();
+        let lock = self.catalog_lock.clone();
+        let folders = tokio::task::spawn_blocking(move || {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            catalog::remove_watched_folder(&data_dir, &path)
+        })
+        .await
+        .map_err(|err| CoreError::Internal(format!("remove_watched_folder falhou: {err}")))??;
+
+        self.refresh_tools_watcher_with(&folders);
+        let _ = self.rescan_and_emit().await?;
+        Ok(folders)
+    }
+
+    pub async fn inspect_batch_folder(&self, path: &Path) -> Result<BatchInspection> {
+        let snapshot = self.list_tools().await?;
+        let data_dir = self.config.data_dir.clone();
+        let path = path.to_path_buf();
+        let lock = self.catalog_lock.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut existing_dirs: Vec<PathBuf> =
+                snapshot.tools.into_iter().map(|t| t.dir).collect();
+            {
+                let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                if let Ok(cat) = catalog::load_catalog(&data_dir) {
+                    existing_dirs.extend(cat.entries.into_iter().map(|e| e.path));
+                }
+            }
+            discovery::inspect_batch_folder(&path, &existing_dirs)
+        })
+        .await
+        .map_err(|err| CoreError::Internal(format!("inspect_batch_folder falhou: {err}")))?
+    }
+
+    pub async fn add_tools_batch(&self, inputs: Vec<AddToolInput>) -> Result<Vec<Tool>> {
+        if inputs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let current = self.list_tools().await?;
+        let mut seen_ids: BTreeSet<String> = current.tools.iter().map(|t| t.id.clone()).collect();
+        let mut ordered_ids = Vec::with_capacity(inputs.len());
+        let mut entries = Vec::with_capacity(inputs.len());
+
+        for input in inputs {
+            let id = input.card.id.clone();
+            if !seen_ids.insert(id.clone()) {
+                return Err(CoreError::AlreadyExists(id));
+            }
+            let resolved_path =
+                dunce::canonicalize(&input.path).unwrap_or_else(|_| input.path.clone());
+            let has_manifest = resolved_path.join("jys.json").is_file();
+            let source = if input.use_internal_manifest && has_manifest {
+                catalog::CatalogEntrySource::Internal
+            } else {
+                catalog::CatalogEntrySource::External
+            };
+            ordered_ids.push(id.clone());
+            entries.push(catalog::CatalogEntry {
+                id,
+                path: resolved_path,
+                source,
+                card: Some(input.card),
+            });
+        }
+
+        let data_dir = self.config.data_dir.clone();
+        let lock = self.catalog_lock.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            catalog::add_entries_batch(&data_dir, entries)
+        })
+        .await
+        .map_err(|err| CoreError::Internal(format!("add_tools_batch falhou: {err}")))??;
+
+        let snapshot = self.rescan_and_emit().await?;
+        let by_id: BTreeMap<String, Tool> = snapshot
+            .tools
+            .into_iter()
+            .map(|t| (t.id.clone(), t))
+            .collect();
+        let mut added = Vec::with_capacity(ordered_ids.len());
+        for id in ordered_ids {
+            let tool = by_id
+                .get(&id)
+                .cloned()
+                .ok_or(CoreError::ToolNotFound(id))?;
+            added.push(tool);
+        }
+        Ok(added)
+    }
+
+    pub async fn relocate_tool(&self, tool_id: &str, new_path: &Path) -> Result<Tool> {
+        let id = tool_id.to_string();
+        let new_path = new_path.to_path_buf();
+        let data_dir = self.config.data_dir.clone();
+        let lock = self.catalog_lock.clone();
+        let id_clone = id.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            catalog::relocate_entry(&data_dir, &id_clone, &new_path)
+        })
+        .await
+        .map_err(|err| CoreError::Internal(format!("relocate_tool falhou: {err}")))??;
+
+        let snapshot = self.rescan_and_emit().await?;
+        snapshot
+            .tools
+            .into_iter()
+            .find(|t| t.id == id)
+            .ok_or_else(|| CoreError::ToolNotFound(id))
+    }
+
+    /// Resolve o diretório de um caminho de problema (relativo ao workspace ou absoluto)
+    /// para abrir no gerenciador de arquivos do sistema.
+    pub fn resolve_issue_folder(&self, raw_path: &str) -> Result<PathBuf> {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            return Err(CoreError::CwdInvalid("caminho vazio".into()));
+        }
+        let raw = Path::new(trimmed);
+        let candidate = if raw.is_absolute() {
+            raw.to_path_buf()
+        } else {
+            self.config.workspace_dir.join(raw)
+        };
+        if candidate.is_dir() {
+            return dunce::canonicalize(&candidate).map_err(|err| {
+                CoreError::CwdInvalid(format!("pasta inacessível ({}): {err}", candidate.display()))
+            });
+        }
+        if candidate.is_file() {
+            if let Some(parent) = candidate.parent() {
+                if parent.is_dir() {
+                    return dunce::canonicalize(parent).map_err(|err| {
+                        CoreError::CwdInvalid(format!(
+                            "pasta inacessível ({}): {err}",
+                            parent.display()
+                        ))
+                    });
+                }
+            }
+        }
+        Err(CoreError::CwdInvalid(format!(
+            "pasta não encontrada: {}",
+            candidate.display()
+        )))
+    }
+
+    // --- Backup e Portabilidade ---
+
+    pub async fn export_backup(&self, dest_path: &Path) -> Result<BackupSummary> {
+        let data_dir = self.config.data_dir.clone();
+        let workspace_dir = self.config.workspace_dir.clone();
+        let store = self.store.clone();
+        let dest = dest_path.to_path_buf();
+        let cat_lock = self.catalog_lock.clone();
+        let org_lock = self.organization_lock.clone();
+        tokio::task::spawn_blocking(move || {
+            let _cat_guard = cat_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _org_guard = org_lock.lock().unwrap_or_else(|e| e.into_inner());
+            backup::export_backup(&data_dir, &workspace_dir, &store, &dest)
+        })
+        .await
+        .map_err(|err| CoreError::Internal(format!("export_backup falhou: {err}")))?
+    }
+
+    pub async fn inspect_backup(&self, src_path: &Path) -> Result<BackupSummary> {
+        let data_dir = self.config.data_dir.clone();
+        let src = src_path.to_path_buf();
+        let cat_lock = self.catalog_lock.clone();
+        tokio::task::spawn_blocking(move || {
+            let _cat_guard = cat_lock.lock().unwrap_or_else(|e| e.into_inner());
+            backup::inspect_backup(&src, &data_dir)
+        })
+        .await
+        .map_err(|err| CoreError::Internal(format!("inspect_backup falhou: {err}")))?
+    }
+
+    pub async fn import_backup(
+        &self,
+        src_path: &Path,
+        mode: BackupImportMode,
+    ) -> Result<BackupImportResult> {
+        let data_dir = self.config.data_dir.clone();
+        let workspace_dir = self.config.workspace_dir.clone();
+        let store = self.store.clone();
+        let src = src_path.to_path_buf();
+        let cat_lock = self.catalog_lock.clone();
+        let org_lock = self.organization_lock.clone();
+
+        let (result, watched_folders) = tokio::task::spawn_blocking(move || {
+            let _cat_guard = cat_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _org_guard = org_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let result = backup::import_backup(&src, mode, &data_dir, &workspace_dir, &store)?;
+            let folders = catalog::list_watched_folders(&data_dir)?;
+            Ok::<_, CoreError>((result, folders))
+        })
+        .await
+        .map_err(|err| CoreError::Internal(format!("import_backup falhou: {err}")))??;
+
+        self.refresh_tools_watcher_with(&watched_folders);
+        let _ = self.rescan_and_emit().await?;
+        Ok(result)
+    }
+
     // --- Organização e busca ---
 
     /// Visão atual da organização (conciliada com `status`, `tags` e `notes` das fichas).
@@ -555,7 +850,33 @@ impl Core {
             .map_err(|err| CoreError::Internal(format!("get_latest_run falhou: {err}")))?
     }
 
+    pub async fn list_tool_runs(
+        &self,
+        tool_id: &str,
+        limit: Option<usize>,
+    ) -> Result<Vec<RunRecord>> {
+        let store = self.store.clone();
+        let id = tool_id.to_string();
+        let cap = limit.unwrap_or(50).min(50);
+        tokio::task::spawn_blocking(move || store.list_runs_for_tool(&id, cap))
+            .await
+            .map_err(|err| CoreError::Internal(format!("list_tool_runs falhou: {err}")))?
+    }
+
     // --- Integrações MCP e Skill ---
+
+    pub async fn list_all_activations(&self) -> Result<Vec<ToolActivationSummary>> {
+        let snapshot = self.list_tools().await?;
+        let store = self.store.clone();
+        let workspace_dir = self.config.workspace_dir.clone();
+        let lock = self.integrations_lock.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            integrations::list_all_activations(&store, &workspace_dir, &snapshot.tools)
+        })
+        .await
+        .map_err(|err| CoreError::Internal(format!("list_all_activations falhou: {err}")))?
+    }
 
     pub async fn list_activations(&self, tool_id: &str) -> Result<Vec<ActivationStatus>> {
         let tool = self.ensure_tool(tool_id).await?;
@@ -888,6 +1209,7 @@ mod tests {
             workspace_dir: ws.path().to_path_buf(),
             tools_dir: ws.path().join("tools"),
             data_dir: ws.path().join("data"),
+            official_tools_dir: None,
         })
         .await
         .unwrap();

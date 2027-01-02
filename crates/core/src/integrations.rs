@@ -7,11 +7,13 @@ use crate::jsonc::{
     sha256_hex,
 };
 use crate::model::{
-    ActivationState, ActivationStatus, Agent, IntegrationKind, IntegrationRecord, Tool, ToolType,
+    ActivationState, ActivationStatus, Agent, IntegrationKind, IntegrationRecord, Tool,
+    ToolActivationSummary, ToolType,
 };
 use crate::paths::atomic_write_file;
 use crate::state::{now_timestamp, Store};
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -28,7 +30,8 @@ const OPENCODE_CONFIG_CANDIDATES: [[&str; 2]; 4] = [
 // API pública
 // ---------------------------------------------------------------------------
 
-/// Lista o estado das 4 combinações agente × recurso (MCP e Skill) para a ferramenta.
+/// Lista o estado das combinações agente × recurso (`Agent::ALL.len() * IntegrationKind::ALL.len()`)
+/// para a ferramenta.
 ///
 /// Sempre retorna todas as combinações na ordem `Agent::ALL` × `IntegrationKind::ALL`.
 /// Configurações malformadas resultam em `ActivationState::Error` (nunca em pânico).
@@ -38,7 +41,7 @@ pub fn list_activations(
     tool: &Tool,
 ) -> Result<Vec<ActivationStatus>> {
     let workspace = workspace_root(workspace_dir);
-    let mut out = Vec::with_capacity(4);
+    let mut out = Vec::with_capacity(Agent::ALL.len() * IntegrationKind::ALL.len());
     for agent in Agent::ALL {
         for kind in IntegrationKind::ALL {
             let ctx = build_context(&workspace, tool, agent, kind);
@@ -46,6 +49,83 @@ pub fn list_activations(
         }
     }
     Ok(out)
+}
+
+/// Lista o resumo global de ativações para todas as ferramentas com capacidade MCP/Skill
+/// ou registros no ledger (incluindo registros órfãos cujo `tool_id` não está mais no catálogo).
+pub fn list_all_activations(
+    store: &Store,
+    workspace_dir: &Path,
+    tools: &[Tool],
+) -> Result<Vec<ToolActivationSummary>> {
+    let ledger = store.list_integrations()?;
+    let mut ledger_by_tool: BTreeMap<String, Vec<IntegrationRecord>> = BTreeMap::new();
+    for rec in ledger {
+        ledger_by_tool
+            .entry(rec.tool_id.clone())
+            .or_default()
+            .push(rec);
+    }
+
+    let mut seen_ids = BTreeSet::new();
+    let mut out = Vec::new();
+    for tool in tools {
+        seen_ids.insert(tool.id.clone());
+        let has_capability = mcp_config_object(tool).is_some() || tool_supports_skill(tool);
+        let has_ledger = ledger_by_tool.contains_key(&tool.id);
+        if !has_capability && !has_ledger {
+            continue;
+        }
+        let activations = list_activations(store, workspace_dir, tool)?;
+        out.push(ToolActivationSummary {
+            tool_id: tool.id.clone(),
+            tool_name: tool.name.clone(),
+            tool_type: tool.tool_type,
+            in_catalog: true,
+            activations,
+        });
+    }
+
+    for (orphan_id, recs) in ledger_by_tool {
+        if seen_ids.contains(&orphan_id) {
+            continue;
+        }
+        let activations = recs
+            .into_iter()
+            .map(|rec| ActivationStatus {
+                agent: rec.agent,
+                kind: rec.kind,
+                state: ActivationState::Modified,
+                available: false,
+                message: Some(
+                    "ferramenta ausente do catálogo (registro órfão no ledger)".into(),
+                ),
+                target_path: Some(rec.target_path),
+                entry_key: Some(rec.entry_key),
+                snippet: None,
+            })
+            .collect();
+        out.push(ToolActivationSummary {
+            tool_id: orphan_id.clone(),
+            tool_name: orphan_id,
+            tool_type: ToolType::Other,
+            in_catalog: false,
+            activations,
+        });
+    }
+
+    out.sort_by(|a, b| a.tool_id.cmp(&b.tool_id));
+    Ok(out)
+}
+
+fn mcp_unsupported_message(agent: Agent) -> Option<&'static str> {
+    match agent {
+        Agent::Claude => Some(
+            "Claude Code compartilha .mcp.json, já gerenciado pela integração Copilot/workspace",
+        ),
+        Agent::Agents => Some("O diretório .agents suporta apenas integração de skills"),
+        Agent::Opencode | Agent::Copilot | Agent::Cursor => None,
+    }
 }
 
 /// Aplica a configuração MCP de `actions.mcp.config` no arquivo do agente com merge seguro.
@@ -56,6 +136,9 @@ pub fn apply_mcp_config(
     tool: &Tool,
     agent: Agent,
 ) -> Result<ActivationStatus> {
+    if let Some(msg) = mcp_unsupported_message(agent) {
+        return Err(CoreError::ActivationNotAllowed(msg.to_string()));
+    }
     let desired = mcp_config_object(tool).ok_or_else(|| {
         CoreError::ActivationNotAllowed(format!(
             "a ferramenta {} não declara actions.mcp.config como objeto JSON",
@@ -63,7 +146,8 @@ pub fn apply_mcp_config(
         ))
     })?;
     let workspace = workspace_root(workspace_dir);
-    let (path, entry_key, segments) = mcp_config_location(&workspace, agent, tool);
+    let (path, entry_key, segments) = mcp_config_location(&workspace, agent, tool)
+        .ok_or_else(|| CoreError::ActivationNotAllowed("agente não suporta MCP".into()))?;
     enable_mcp(store, tool, agent, &path, &entry_key, &segments, desired)?;
     let ctx = build_context(&workspace, tool, agent, IntegrationKind::Mcp);
     status_from_context(store, &ctx, tool)
@@ -76,8 +160,12 @@ pub fn remove_mcp_config(
     tool: &Tool,
     agent: Agent,
 ) -> Result<ActivationStatus> {
+    if let Some(msg) = mcp_unsupported_message(agent) {
+        return Err(CoreError::ActivationNotAllowed(msg.to_string()));
+    }
     let workspace = workspace_root(workspace_dir);
-    let (path, entry_key, segments) = mcp_config_location(&workspace, agent, tool);
+    let (path, entry_key, segments) = mcp_config_location(&workspace, agent, tool)
+        .ok_or_else(|| CoreError::ActivationNotAllowed("agente não suporta MCP".into()))?;
     disable_mcp(store, tool, agent, &path, &entry_key, &segments)?;
     let ctx = build_context(&workspace, tool, agent, IntegrationKind::Mcp);
     status_from_context(store, &ctx, tool)
@@ -275,11 +363,12 @@ fn mcp_snippet(tool: &Tool, agent: Agent) -> Option<String> {
                 }
             }
         }),
-        Agent::Copilot => serde_json::json!({
+        Agent::Copilot | Agent::Cursor => serde_json::json!({
             "mcpServers": {
                 name: config
             }
         }),
+        Agent::Claude | Agent::Agents => return None,
     };
     serde_json::to_string_pretty(&wrapper).ok()
 }
@@ -288,26 +377,34 @@ fn tool_supports_skill(tool: &Tool) -> bool {
     tool.tool_type == ToolType::Skill || tool.actions.skill.is_some()
 }
 
-/// Devolve `(caminho do config, entry_key, segmentos até a entrada)`.
+/// Devolve `Some((caminho do config, entry_key, segmentos até a entrada))`,
+/// ou `None` para agentes que não gerenciam arquivo MCP próprio no workspace.
 fn mcp_config_location(
     workspace: &Path,
     agent: Agent,
     tool: &Tool,
-) -> (PathBuf, String, Vec<String>) {
+) -> Option<(PathBuf, String, Vec<String>)> {
     let name = mcp_server_name(tool);
     match agent {
         Agent::Opencode => {
             let path = opencode_config_path(workspace);
             let entry_key = format!("mcp.servers.{name}");
             let segments = vec!["mcp".to_string(), "servers".to_string(), name];
-            (path, entry_key, segments)
+            Some((path, entry_key, segments))
         }
         Agent::Copilot => {
             let path = workspace.join(".mcp.json");
             let entry_key = format!("mcpServers.{name}");
             let segments = vec!["mcpServers".to_string(), name];
-            (path, entry_key, segments)
+            Some((path, entry_key, segments))
         }
+        Agent::Cursor => {
+            let path = workspace.join(".cursor").join("mcp.json");
+            let entry_key = format!("mcpServers.{name}");
+            let segments = vec!["mcpServers".to_string(), name];
+            Some((path, entry_key, segments))
+        }
+        Agent::Claude | Agent::Agents => None,
     }
 }
 
@@ -322,6 +419,18 @@ fn skill_location(workspace: &Path, agent: Agent, tool: &Tool) -> (PathBuf, Stri
             format!(".github/skills/{}", tool.id),
             workspace.join(".github").join("skills").join(&tool.id),
         ),
+        Agent::Cursor => (
+            format!(".cursor/skills/{}", tool.id),
+            workspace.join(".cursor").join("skills").join(&tool.id),
+        ),
+        Agent::Claude => (
+            format!(".claude/skills/{}", tool.id),
+            workspace.join(".claude").join("skills").join(&tool.id),
+        ),
+        Agent::Agents => (
+            format!(".agents/skills/{}", tool.id),
+            workspace.join(".agents").join("skills").join(&tool.id),
+        ),
     };
     let target_path = path_string(&link);
     (link, target_path, rel_key)
@@ -330,8 +439,8 @@ fn skill_location(workspace: &Path, agent: Agent, tool: &Tool) -> (PathBuf, Stri
 struct Context {
     agent: Agent,
     kind: IntegrationKind,
-    target_path: String,
-    entry_key: String,
+    target_path: Option<String>,
+    entry_key: Option<String>,
     snippet: Option<String>,
     desired_mcp: Option<Value>,
     desired_skill_fp: Option<String>,
@@ -345,12 +454,29 @@ struct Context {
 fn build_context(workspace: &Path, tool: &Tool, agent: Agent, kind: IntegrationKind) -> Context {
     match kind {
         IntegrationKind::Mcp => {
-            let (path, entry_key, config_segments) = mcp_config_location(workspace, agent, tool);
+            if let Some(unsupported_msg) = mcp_unsupported_message(agent) {
+                return Context {
+                    agent,
+                    kind,
+                    target_path: None,
+                    entry_key: None,
+                    snippet: None,
+                    desired_mcp: None,
+                    desired_skill_fp: None,
+                    link_path: None,
+                    config_segments: Vec::new(),
+                    available: false,
+                    precondition_error: Some(unsupported_msg.to_string()),
+                    precondition_state: ActivationState::Inactive,
+                };
+            }
+            let (path, entry_key, config_segments) = mcp_config_location(workspace, agent, tool)
+                .expect("agente com suporte MCP deve ter localização");
             let mut ctx = Context {
                 agent,
                 kind,
-                target_path: path_string(&path),
-                entry_key,
+                target_path: Some(path_string(&path)),
+                entry_key: Some(entry_key),
                 snippet: mcp_snippet(tool, agent),
                 desired_mcp: None,
                 desired_skill_fp: None,
@@ -379,8 +505,8 @@ fn build_context(workspace: &Path, tool: &Tool, agent: Agent, kind: IntegrationK
             let mut ctx = Context {
                 agent,
                 kind,
-                target_path,
-                entry_key,
+                target_path: Some(target_path),
+                entry_key: Some(entry_key),
                 snippet: None,
                 desired_mcp: None,
                 desired_skill_fp: None,
@@ -435,8 +561,8 @@ fn status_from_context(store: &Store, ctx: &Context, tool: &Tool) -> Result<Acti
         state: ActivationState::Inactive,
         available: ctx.available,
         message: None,
-        target_path: Some(ctx.target_path.clone()),
-        entry_key: Some(ctx.entry_key.clone()),
+        target_path: ctx.target_path.clone(),
+        entry_key: ctx.entry_key.clone(),
         snippet: ctx.snippet.clone(),
     };
 
@@ -459,11 +585,14 @@ fn inspect_mcp_status(
     tool: &Tool,
     status: &mut ActivationStatus,
 ) -> Result<()> {
-    let path = PathBuf::from(&ctx.target_path);
+    let (Some(target_path), Some(entry_key)) = (&ctx.target_path, &ctx.entry_key) else {
+        return Ok(());
+    };
+    let path = PathBuf::from(target_path);
     let ledger = store.get_integration(ctx.agent, IntegrationKind::Mcp, &tool.id)?;
     let matching_ledger = ledger
         .as_ref()
-        .filter(|rec| record_matches(rec, &ctx.target_path, &ctx.entry_key));
+        .filter(|rec| record_matches(rec, target_path, entry_key));
 
     let file = match read_config_file(&path) {
         Ok(Some(file)) => file,
@@ -542,7 +671,7 @@ fn inspect_mcp_status(
             status.state = ActivationState::Conflict;
             status.message = Some(format!(
                 "a entrada {:?} em {} já existe e não foi criada pelo JysNexus",
-                ctx.entry_key,
+                entry_key,
                 path.display()
             ));
         }
@@ -556,10 +685,13 @@ fn inspect_skill_status(
     tool: &Tool,
     status: &mut ActivationStatus,
 ) -> Result<()> {
+    let (Some(target_path), Some(entry_key)) = (&ctx.target_path, &ctx.entry_key) else {
+        return Ok(());
+    };
     let ledger = store.get_integration(ctx.agent, IntegrationKind::Skill, &tool.id)?;
     let matching_ledger = ledger
         .as_ref()
-        .filter(|rec| record_matches(rec, &ctx.target_path, &ctx.entry_key));
+        .filter(|rec| record_matches(rec, target_path, entry_key));
     let (Some(desired_fp), Some(link_path)) =
         (ctx.desired_skill_fp.as_ref(), ctx.link_path.as_ref())
     else {

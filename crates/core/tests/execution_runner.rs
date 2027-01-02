@@ -67,6 +67,7 @@ fn req(tool_id: &str, action: ActionKind) -> RunActionRequest {
     RunActionRequest {
         tool_id: tool_id.to_string(),
         action,
+        args_override: None,
     }
 }
 
@@ -488,4 +489,85 @@ async fn logs_sao_truncados_em_vinte_mil_linhas() {
     let last = logs.last().unwrap();
     assert_eq!(last.stream, jysnexus_core::LogStream::System);
     assert!(last.text.contains("saída truncada"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn args_override_preserva_executavel_e_cwd_e_valida_limites() {
+    let (tools, _data, store, manager, _events) = setup();
+    let sub = tools.path().join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let tool = make_run_tool(
+        tools.path(),
+        "override",
+        vec![
+            python().into(),
+            "-c".into(),
+            "print('original')".into(),
+        ],
+        Some("sub"),
+    );
+
+    // Override customizado mantém python como argv[0] e sub como cwd.
+    let started = manager
+        .start_action(
+            &tool,
+            RunActionRequest {
+                tool_id: "override".into(),
+                action: ActionKind::Run,
+                args_override: Some(vec![
+                    "-c".into(),
+                    "import os; print('custom:' + os.path.basename(os.getcwd()))".into(),
+                ]),
+            },
+        )
+        .await
+        .unwrap();
+    let finished = wait_terminal(&store, &started.id).await;
+    assert_eq!(finished.status, RunStatus::Exited);
+    let logs = logs_for_run(&store, &started.id).unwrap();
+    assert!(logs.iter().any(|l| l.text == "custom:sub"));
+
+    // Some(vec![]) executa apenas argv[0] (ex.: `python -V` ou `python` sem args; aqui validamos resolução com script de 0 args).
+    let version_tool = make_run_tool(
+        tools.path(),
+        "zero-args",
+        vec![python().into(), "-V".into()],
+        None,
+    );
+    let resolved = jysnexus_core::execution::resolve_action_command_with_override(
+        &version_tool,
+        ActionKind::Run,
+        Some(&[]),
+    )
+    .unwrap();
+    assert!(resolved.args.is_empty());
+
+    // Mais de 63 argumentos extras (>64 tokens no comando completo) falha com InvalidArgs.
+    let too_many: Vec<String> = (0..64).map(|i| format!("arg-{i}")).collect();
+    let err = manager
+        .start_action(
+            &tool,
+            RunActionRequest {
+                tool_id: "override".into(),
+                action: ActionKind::Run,
+                args_override: Some(too_many),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "invalid_args");
+
+    // Token vazio é rejeitado.
+    let err = manager
+        .start_action(
+            &tool,
+            RunActionRequest {
+                tool_id: "override".into(),
+                action: ActionKind::Run,
+                args_override: Some(vec!["".into()]),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "invalid_args");
 }

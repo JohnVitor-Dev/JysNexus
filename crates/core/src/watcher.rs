@@ -1,9 +1,10 @@
 //! Observação de `tools/` e de `.jysnexus/organization.json` com debounce.
 //! Contrato: `docs/arquitetura.md` §4.3.
 
+use crate::catalog::MAX_WATCHED_FOLDERS;
 use crate::error::{CoreError, Result};
 use notify::{EventKind, RecursiveMode, Watcher};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
@@ -50,21 +51,41 @@ pub fn spawn_watcher<F>(tools_dir: &Path, debounce: Duration, on_change: F) -> R
 where
     F: Fn() + Send + 'static,
 {
+    spawn_multi_watcher(tools_dir, &[], debounce, on_change)
+}
+
+/// Inicia a observação de `tools_dir` (recursiva) e de até `MAX_WATCHED_FOLDERS` pastas
+/// vigiadas (raiz + subpastas imediatas, sem recursão profunda), filtrando caminhos ruidosos.
+pub fn spawn_multi_watcher<F>(
+    tools_dir: &Path,
+    watched_folders: &[PathBuf],
+    debounce: Duration,
+    on_change: F,
+) -> Result<WatcherHandle>
+where
+    F: Fn() + Send + 'static,
+{
     let tools_dir = tools_dir.to_path_buf();
     let parent = tools_dir
         .parent()
         .map(Path::to_path_buf)
         .filter(|path| path.is_dir());
 
-    let Some(parent) = parent else {
-        if !tools_dir.is_dir() {
-            return Ok(WatcherHandle::noop());
-        }
+    let watched_roots: Vec<PathBuf> = watched_folders
+        .iter()
+        .take(MAX_WATCHED_FOLDERS)
+        .cloned()
+        .collect();
+
+    if parent.is_none() && !tools_dir.is_dir() && watched_roots.iter().all(|p| !p.is_dir()) {
+        return Ok(WatcherHandle::noop());
+    }
+    if parent.is_none() && tools_dir.is_dir() {
         return Err(CoreError::Internal(format!(
             "diretório pai não disponível para observar: {}",
             tools_dir.display()
         )));
-    };
+    }
 
     let (tx_for_notify, rx_for_notify) = mpsc::channel::<notify::Event>();
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
@@ -74,25 +95,33 @@ where
     })
     .map_err(|err| CoreError::Internal(format!("não foi possível iniciar watcher: {err}")))?;
 
-    if let Err(err) = watcher.watch(&parent, RecursiveMode::NonRecursive) {
-        return Err(CoreError::Internal(format!(
-            "não foi possível observar o diretório pai: {err}"
-        )));
+    if let Some(parent) = &parent {
+        if let Err(err) = watcher.watch(parent, RecursiveMode::NonRecursive) {
+            return Err(CoreError::Internal(format!(
+                "não foi possível observar o diretório pai: {err}"
+            )));
+        }
     }
     if tools_dir.is_dir() {
         let _ = watcher.watch(&tools_dir, RecursiveMode::Recursive);
     }
+    for root in &watched_roots {
+        watch_shallow_root(&mut watcher, root);
+    }
 
     let stopped = Arc::new(AtomicBool::new(false));
     let thread_stopped = stopped.clone();
-    let thread_tools_dir = tools_dir.clone();
+    let thread_tools_dir = tools_dir;
     let thread = thread::spawn(move || {
         while !thread_stopped.load(Ordering::Acquire) {
             match rx_for_notify.recv_timeout(Duration::from_millis(20)) {
                 Ok(event) => {
-                    if event_is_relevant(&event, &thread_tools_dir) {
+                    if event_is_relevant_multi(&event, &thread_tools_dir, &watched_roots) {
                         if thread_tools_dir.is_dir() {
                             let _ = watcher.watch(&thread_tools_dir, RecursiveMode::Recursive);
+                        }
+                        for root in &watched_roots {
+                            watch_shallow_root(&mut watcher, root);
                         }
                         let quiet = debounce.max(Duration::from_millis(1));
                         std::thread::sleep(quiet);
@@ -112,6 +141,25 @@ where
         stopped,
         thread: Some(thread),
     })
+}
+
+fn watch_shallow_root(watcher: &mut notify::RecommendedWatcher, root: &Path) {
+    if !root.is_dir() {
+        return;
+    }
+    let _ = watcher.watch(root, RecursiveMode::NonRecursive);
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            if let Ok(ft) = entry.file_type() {
+                if ft.is_dir() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if !is_noisy_component(&name) {
+                        let _ = watcher.watch(&entry.path(), RecursiveMode::NonRecursive);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Observa `workspace_dir/<dir_name>/<file_name>` (criação/alteração/remoção) com debounce.
@@ -202,7 +250,36 @@ fn file_event_is_relevant(event: &notify::Event, dir: &Path, file: &Path) -> boo
     })
 }
 
-fn event_is_relevant(event: &notify::Event, tools_dir: &Path) -> bool {
+fn is_noisy_component(name: &str) -> bool {
+    matches!(
+        name,
+        ".git" | "node_modules" | "target" | "__pycache__"
+    )
+}
+
+fn is_noisy_path(path: &Path) -> bool {
+    if path.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
+        name.ends_with(".tmp") || name.contains(".tmp-") || name.ends_with('~')
+    }) {
+        return true;
+    }
+    for comp in path.components() {
+        if let Component::Normal(s) = comp {
+            if let Some(name) = s.to_str() {
+                if is_noisy_component(name) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn event_is_relevant_multi(
+    event: &notify::Event,
+    tools_dir: &Path,
+    watched_roots: &[PathBuf],
+) -> bool {
     if matches!(event.kind, EventKind::Access(_)) {
         return false;
     }
@@ -210,14 +287,16 @@ fn event_is_relevant(event: &notify::Event, tools_dir: &Path) -> bool {
         return true;
     }
     for path in &event.paths {
-        if path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.ends_with(".tmp") || name.ends_with('~'))
-        {
+        if is_noisy_path(path) {
             continue;
         }
         if path == tools_dir || path.starts_with(tools_dir) {
+            return true;
+        }
+        if watched_roots.iter().any(|root| {
+            (path.starts_with(root) && path != root)
+                || (path == root && !matches!(event.kind, EventKind::Modify(_)))
+        }) {
             return true;
         }
     }

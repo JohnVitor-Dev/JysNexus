@@ -248,6 +248,7 @@ fn busca_encontra_tipo_link_notas_tags_pagina_e_docs() {
             workspace_dir: ws.path().to_path_buf(),
             tools_dir: tools_dir.clone(),
             data_dir: ws.path().join("data"),
+            official_tools_dir: None,
         })
         .await
         .unwrap();
@@ -301,6 +302,7 @@ fn recentes_com_limite_e_filtro_de_arquivadas() {
             workspace_dir: ws.path().to_path_buf(),
             tools_dir: ws.path().join("tools"),
             data_dir: ws.path().join("data"),
+            official_tools_dir: None,
         })
         .await
         .unwrap();
@@ -351,6 +353,7 @@ fn watcher_do_arquivo_emite_evento_de_organizacao() {
             workspace_dir: ws.path().to_path_buf(),
             tools_dir,
             data_dir: ws.path().join("data"),
+            official_tools_dir: None,
         })
         .await
         .unwrap();

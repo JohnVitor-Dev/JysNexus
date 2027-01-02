@@ -1,12 +1,12 @@
 //! Descoberta unificada (`tools/` + `catalog.json`), inspeção de pasta e leitura de documentação.
 //! Contrato: `docs/arquitetura.md` §4.
 
-use crate::catalog::{load_catalog, CatalogEntrySource};
+use crate::catalog::{load_catalog, path_key, CatalogEntrySource};
 use crate::error::Result;
 use crate::manifest::parse_card;
 use crate::model::{
-    DocSource, FolderInspection, Tool, ToolCard, ToolDoc, ToolIssue, ToolSnapshot, ToolSource,
-    ToolType,
+    BatchInspection, DocSource, FolderInspection, Tool, ToolCard, ToolDoc, ToolIssue,
+    ToolSnapshot, ToolSource, ToolType,
 };
 use crate::paths::to_kebab_case;
 use chrono::Utc;
@@ -17,25 +17,99 @@ use std::path::{Path, PathBuf};
 
 /// Limite da documentação Markdown lida por ferramenta (README/SKILL).
 pub const MAX_DOC_BYTES: usize = 512 * 1024;
+/// Limite de pastas candidatas inspecionadas em lote.
+pub const MAX_BATCH_CANDIDATES: usize = 200;
 
-/// Varre o catálogo unificado: entradas de `<data_dir>/catalog.json` + subpastas de `tools_dir`
-/// que contenham `jys.json`.
+fn is_ignored_scan_dir(name: &str) -> bool {
+    matches!(
+        name,
+        ".git" | ".github" | "__pycache__" | "node_modules" | "target"
+    )
+}
+
+fn is_hidden_or_system_dir(name: &str) -> bool {
+    name.starts_with('.')
+        || name.starts_with('$')
+        || matches!(
+            name,
+            "__pycache__" | "node_modules" | "target" | "System Volume Information"
+        )
+}
+
+fn read_sorted_subdirs(dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut folders = Vec::new();
+    if let Ok(read_dir) = std::fs::read_dir(dir) {
+        for entry in read_dir.flatten() {
+            if let Ok(file_type) = entry.file_type() {
+                if file_type.is_dir() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if !is_ignored_scan_dir(&name) {
+                        folders.push((name, entry.path()));
+                    }
+                }
+            }
+        }
+    }
+    folders.sort_by(|a, b| a.0.cmp(&b.0));
+    folders
+}
+
+fn load_manifest_candidate(
+    manifest_path: &Path,
+    resolved_dir: PathBuf,
+    issue_path: String,
+    fallback_id: String,
+    source: ToolSource,
+    candidates: &mut Vec<Tool>,
+    issues: &mut Vec<ToolIssue>,
+) {
+    let bytes = match std::fs::read(manifest_path) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            issues.push(ToolIssue::error(
+                "read_error",
+                format!("falha ao ler jys.json: {err}"),
+                Some(fallback_id),
+                Some(issue_path),
+                Some("$".into()),
+            ));
+            return;
+        }
+    };
+    match parse_card(&bytes, Some(&issue_path)) {
+        Ok(parsed) => {
+            candidates.push(Tool::from_card(
+                parsed.card,
+                resolved_dir,
+                source,
+                true,
+                parsed.warnings,
+            ));
+        }
+        Err(parsed_issues) => issues.extend(parsed_issues),
+    }
+}
+
+/// Varre o catálogo unificado: entradas de `<data_dir>/catalog.json`, subpastas de `tools_dir`
+/// (1 ou 2 níveis) com `jys.json`, e subpastas diretas de `watchedFolders` com `jys.json`.
 ///
-/// Subpastas em `tools_dir` sem `jys.json` são ignoradas sem gerar erro.
+/// Subpastas sem `jys.json` são ignoradas sem gerar erro.
 /// Pastas cadastradas que não existem mais viram aviso `missing_path` sem derrubar o app.
 pub fn scan_catalog(tools_dir: &Path, data_dir: &Path) -> ToolSnapshot {
     let mut snapshot = ToolSnapshot::empty(tools_dir.to_path_buf());
     let mut candidates: Vec<Tool> = Vec::new();
-    let mut registered_dirs: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut seen_dirs: BTreeSet<String> = BTreeSet::new();
+    let mut watched_folders: Vec<PathBuf> = Vec::new();
 
     // 1. Entradas registradas em <data_dir>/catalog.json
     match load_catalog(data_dir) {
         Ok(catalog) => {
+            watched_folders = catalog.watched_folders;
             for entry in catalog.entries {
                 let canon_dir = dunce::canonicalize(&entry.path).ok();
                 let path_exists = entry.path.is_dir();
                 let resolved_dir = canon_dir.clone().unwrap_or_else(|| entry.path.clone());
-                registered_dirs.insert(resolved_dir.clone());
+                seen_dirs.insert(path_key(&resolved_dir));
                 let path_str = entry.path.to_string_lossy().replace('\\', "/");
 
                 match entry.source {
@@ -167,63 +241,81 @@ pub fn scan_catalog(tools_dir: &Path, data_dir: &Path) -> ToolSnapshot {
         }
     }
 
-    // 2. Auto-descoberta em <workspace>/tools/ (apenas pastas com jys.json)
+    // 2. Auto-descoberta em <workspace>/tools/ (1 e 2 níveis; apenas pastas com jys.json)
     if tools_dir.is_dir() {
-        let mut folders = Vec::new();
-        if let Ok(read_dir) = std::fs::read_dir(tools_dir) {
-            for entry in read_dir.flatten() {
-                if let Ok(file_type) = entry.file_type() {
-                    if file_type.is_dir() {
-                        let name = entry.file_name().to_string_lossy().to_string();
-                        if name != ".git" && name != ".github" {
-                            folders.push((name, entry.path()));
-                        }
-                    }
-                }
-            }
-        }
-        folders.sort_by(|a, b| a.0.cmp(&b.0));
-
-        for (folder_name, folder) in folders {
+        for (folder_name, folder) in read_sorted_subdirs(tools_dir) {
             let resolved_dir = dunce::canonicalize(&folder).unwrap_or_else(|_| folder.clone());
-            if registered_dirs.contains(&resolved_dir) {
-                continue;
-            }
             let manifest_path = resolved_dir.join("jys.json");
-            if !manifest_path.is_file() {
-                // Pastas em tools/ sem jys.json não geram erro no catálogo v2.
+            if manifest_path.is_file() {
+                if seen_dirs.insert(path_key(&resolved_dir)) {
+                    let rel_path = relative_issue_path(tools_dir, &folder.join("jys.json"));
+                    load_manifest_candidate(
+                        &manifest_path,
+                        resolved_dir,
+                        rel_path,
+                        folder_name,
+                        ToolSource::Workspace,
+                        &mut candidates,
+                        &mut snapshot.issues,
+                    );
+                }
+                // Se o nível 1 já contém jys.json, não desce para subpastas nível 2.
                 continue;
             }
-            let rel_path = relative_issue_path(tools_dir, &folder.join("jys.json"));
-            let bytes = match std::fs::read(&manifest_path) {
-                Ok(bytes) => bytes,
-                Err(err) => {
-                    snapshot.issues.push(ToolIssue::error(
-                        "read_error",
-                        format!("falha ao ler jys.json: {err}"),
-                        Some(folder_name),
-                        Some(rel_path),
-                        Some("$".into()),
-                    ));
+
+            for (sub_name, sub_folder) in read_sorted_subdirs(&resolved_dir) {
+                let sub_resolved =
+                    dunce::canonicalize(&sub_folder).unwrap_or_else(|_| sub_folder.clone());
+                let sub_manifest = sub_resolved.join("jys.json");
+                if !sub_manifest.is_file() {
                     continue;
                 }
-            };
-            match parse_card(&bytes, Some(&rel_path)) {
-                Ok(parsed) => {
-                    candidates.push(Tool::from_card(
-                        parsed.card,
-                        resolved_dir,
-                        ToolSource::Workspace,
-                        true,
-                        parsed.warnings,
-                    ));
+                if !seen_dirs.insert(path_key(&sub_resolved)) {
+                    continue;
                 }
-                Err(issues) => snapshot.issues.extend(issues),
+                let rel_path =
+                    relative_issue_path(tools_dir, &folder.join(&sub_name).join("jys.json"));
+                load_manifest_candidate(
+                    &sub_manifest,
+                    sub_resolved,
+                    rel_path,
+                    sub_name,
+                    ToolSource::Workspace,
+                    &mut candidates,
+                    &mut snapshot.issues,
+                );
             }
         }
     }
 
-    // 3. Detecta ids duplicados entre todas as fontes.
+    // 3. Pastas vigiadas configuradas em catalog.json (subpastas diretas com jys.json)
+    for watched_dir in watched_folders {
+        if !watched_dir.is_dir() {
+            continue;
+        }
+        for (folder_name, folder) in read_sorted_subdirs(&watched_dir) {
+            let resolved_dir = dunce::canonicalize(&folder).unwrap_or_else(|_| folder.clone());
+            let manifest_path = resolved_dir.join("jys.json");
+            if !manifest_path.is_file() {
+                continue;
+            }
+            if !seen_dirs.insert(path_key(&resolved_dir)) {
+                continue;
+            }
+            let issue_path = manifest_path.to_string_lossy().replace('\\', "/");
+            load_manifest_candidate(
+                &manifest_path,
+                resolved_dir,
+                issue_path,
+                folder_name,
+                ToolSource::Watched,
+                &mut candidates,
+                &mut snapshot.issues,
+            );
+        }
+    }
+
+    // 4. Detecta ids duplicados entre todas as fontes.
     let mut id_counts: BTreeMap<String, usize> = BTreeMap::new();
     for tool in &candidates {
         *id_counts.entry(tool.id.clone()).or_insert(0) += 1;
@@ -370,6 +462,56 @@ pub fn inspect_folder(path: &Path) -> Result<FolderInspection> {
         has_readme,
         has_skill_md,
         suggested_card,
+    })
+}
+
+/// Inspeciona subpastas imediatas de `root_path` para importação em lote (somente leitura).
+/// Ignora pastas ocultas/sistema e caminhos já presentes em `existing_dirs`.
+pub fn inspect_batch_folder(root_path: &Path, existing_dirs: &[PathBuf]) -> Result<BatchInspection> {
+    let resolved_root =
+        dunce::canonicalize(root_path).unwrap_or_else(|_| root_path.to_path_buf());
+    if !resolved_root.is_dir() {
+        return Ok(BatchInspection {
+            root_path: resolved_root,
+            exists: false,
+            candidates: Vec::new(),
+            skipped_existing: 0,
+        });
+    }
+
+    let known: BTreeSet<String> = existing_dirs.iter().map(|p| path_key(p)).collect();
+    let mut subdirs = Vec::new();
+    for entry in std::fs::read_dir(&resolved_root)?.flatten() {
+        if let Ok(ft) = entry.file_type() {
+            if ft.is_dir() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !is_hidden_or_system_dir(&name) {
+                    subdirs.push((name, entry.path()));
+                }
+            }
+        }
+    }
+    subdirs.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut candidates = Vec::new();
+    let mut skipped_existing = 0usize;
+    for (_name, dir) in subdirs {
+        let cand_resolved = dunce::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        if known.contains(&path_key(&cand_resolved)) {
+            skipped_existing += 1;
+            continue;
+        }
+        if candidates.len() >= MAX_BATCH_CANDIDATES {
+            break;
+        }
+        candidates.push(inspect_folder(&cand_resolved)?);
+    }
+
+    Ok(BatchInspection {
+        root_path: resolved_root,
+        exists: true,
+        candidates,
+        skipped_existing,
     })
 }
 

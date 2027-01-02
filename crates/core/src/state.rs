@@ -188,6 +188,12 @@ impl Store {
         Ok(())
     }
 
+    pub fn delete_preference(&self, key: &str) -> Result<()> {
+        let conn = self.lock();
+        conn.execute("DELETE FROM preferences WHERE key = ?1", params![key])?;
+        Ok(())
+    }
+
     // --- Recentes ---
 
     pub fn mark_recent_tool(&self, tool_id: &str) -> Result<()> {
@@ -335,6 +341,38 @@ impl Store {
             Some(tuple) => Ok(Some(run_from_tuple(tuple)?)),
             None => Ok(None),
         }
+    }
+
+    /// Lista as execuções mais recentes de uma ferramenta (máximo 50).
+    pub fn list_runs_for_tool(&self, tool_id: &str, limit: usize) -> Result<Vec<RunRecord>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let capped = limit.min(50) as i64;
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, tool_id, action, argv_json, cwd, status, exit_code, started_at, ended_at
+             FROM runs WHERE tool_id = ?1
+             ORDER BY started_at DESC, rowid DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![tool_id, capped], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, Option<i32>>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, Option<String>>(8)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(run_from_tuple(row?)?);
+        }
+        Ok(out)
     }
 
     /// Marca como `interrupted` execuções que ficaram `running` de um processo anterior.
@@ -632,6 +670,9 @@ fn parse_agent(value: &str) -> Result<Agent> {
     match value {
         "opencode" => Ok(Agent::Opencode),
         "copilot" => Ok(Agent::Copilot),
+        "cursor" => Ok(Agent::Cursor),
+        "claude" => Ok(Agent::Claude),
+        "agents" => Ok(Agent::Agents),
         other => Err(CoreError::State(format!(
             "agente inválido no ledger: {other}"
         ))),

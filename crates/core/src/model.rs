@@ -86,6 +86,7 @@ impl ToolStatus {
 #[serde(rename_all = "lowercase")]
 pub enum ToolSource {
     Workspace,
+    Watched,
     Internal,
     External,
 }
@@ -122,15 +123,27 @@ impl ActionKind {
 pub enum Agent {
     Opencode,
     Copilot,
+    Cursor,
+    Claude,
+    Agents,
 }
 
 impl Agent {
-    pub const ALL: [Agent; 2] = [Agent::Opencode, Agent::Copilot];
+    pub const ALL: [Agent; 5] = [
+        Agent::Opencode,
+        Agent::Copilot,
+        Agent::Cursor,
+        Agent::Claude,
+        Agent::Agents,
+    ];
 
     pub fn id(self) -> &'static str {
         match self {
             Agent::Opencode => "opencode",
             Agent::Copilot => "copilot",
+            Agent::Cursor => "cursor",
+            Agent::Claude => "claude",
+            Agent::Agents => "agents",
         }
     }
 }
@@ -567,6 +580,8 @@ impl ResolvedCommand {
 pub struct RunActionRequest {
     pub tool_id: String,
     pub action: ActionKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args_override: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -713,6 +728,104 @@ pub struct CoreConfig {
     pub tools_dir: PathBuf,
     /// Diretório de dados do app (`jysnexus.db` e `catalog.json`).
     pub data_dir: PathBuf,
+    /// Diretório do Catálogo Oficial do autor (`tools/catalog.json` + pastas por categoria).
+    pub official_tools_dir: Option<PathBuf>,
+}
+
+// ---------------------------------------------------------------------------
+// Catálogo Oficial, Integrações globais, Lote e Backup (v0.2.0)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfficialCategory {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfficialCatalogItem {
+    pub relative_path: String,
+    pub category: String,
+    #[serde(default)]
+    pub featured: bool,
+    pub card: ToolCard,
+    pub installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfficialCatalogView {
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_dir: Option<String>,
+    pub categories: Vec<OfficialCategory>,
+    pub items: Vec<OfficialCatalogItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallOfficialToolInput {
+    pub tool_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_parent_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolActivationSummary {
+    pub tool_id: String,
+    pub tool_name: String,
+    #[serde(rename = "type")]
+    pub tool_type: ToolType,
+    pub in_catalog: bool,
+    pub activations: Vec<ActivationStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchInspection {
+    pub root_path: PathBuf,
+    pub exists: bool,
+    pub candidates: Vec<FolderInspection>,
+    pub skipped_existing: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BackupImportMode {
+    Merge,
+    Replace,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupSummary {
+    pub exported_at: Option<String>,
+    pub app_version: Option<String>,
+    pub catalog_entries: usize,
+    pub watched_folders: usize,
+    pub collections: usize,
+    pub organized_tools: usize,
+    pub missing_paths_on_host: usize,
+    pub conflicting_tool_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupImportResult {
+    pub added_tools: usize,
+    pub skipped_tools: usize,
+    pub added_watched_folders: usize,
+    pub merged_collections: usize,
+    pub warnings: Vec<String>,
 }
 
 /// Eventos emitidos pelo core; a casca Tauri (ou um servidor futuro) decide como entregá-los.

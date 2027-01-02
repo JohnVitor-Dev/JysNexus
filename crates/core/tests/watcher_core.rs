@@ -1,4 +1,4 @@
-use jysnexus_core::watcher::spawn_watcher;
+use jysnexus_core::watcher::{spawn_multi_watcher, spawn_watcher};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -79,5 +79,41 @@ fn watcher_converge_criacao_alteracao_remocao_e_recriacao_tools() {
     handle.stop();
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(*count.lock().unwrap(), baseline);
+    handle.stop();
+}
+
+#[test]
+fn multi_watcher_observa_pastas_vigiadas_e_filtra_ruido() {
+    let dir = tempfile::tempdir().unwrap();
+    let tools = dir.path().join("tools");
+    let watched = dir.path().join("watched");
+    let sub_tool = watched.join("ferramenta-x");
+    let noisy_git = watched.join(".git");
+    std::fs::create_dir_all(&tools).unwrap();
+    std::fs::create_dir_all(&sub_tool).unwrap();
+    std::fs::create_dir_all(&noisy_git).unwrap();
+
+    let count = Arc::new(Mutex::new(0usize));
+    let cb_count = count.clone();
+    let mut handle = spawn_multi_watcher(
+        &tools,
+        std::slice::from_ref(&watched),
+        Duration::from_millis(50),
+        move || {
+            *cb_count.lock().unwrap() += 1;
+        },
+    )
+    .unwrap();
+
+    std::thread::sleep(Duration::from_millis(100));
+    // Mudança em .git não deve disparar evento.
+    std::fs::write(noisy_git.join("index"), b"noisy").unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(*count.lock().unwrap(), 0);
+
+    // Mudança em jys.json na subpasta vigiada deve disparar.
+    std::fs::write(sub_tool.join("jys.json"), b"{}").unwrap();
+    assert!(wait_for_count(&count, 1, Duration::from_secs(5)));
+
     handle.stop();
 }

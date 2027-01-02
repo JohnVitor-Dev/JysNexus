@@ -6,10 +6,12 @@ use crate::manifest::validate_card;
 use crate::model::{IssueSeverity, ToolCard};
 use crate::paths::{atomic_write_file, is_valid_tool_id, strip_utf8_bom};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub const CATALOG_SCHEMA_VERSION: u32 = 1;
 pub const CATALOG_FILE_NAME: &str = "catalog.json";
+pub const MAX_WATCHED_FOLDERS: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -34,6 +36,8 @@ pub struct CatalogFile {
     pub schema_version: u32,
     #[serde(default)]
     pub entries: Vec<CatalogEntry>,
+    #[serde(default)]
+    pub watched_folders: Vec<PathBuf>,
 }
 
 impl Default for CatalogFile {
@@ -41,6 +45,7 @@ impl Default for CatalogFile {
         Self {
             schema_version: CATALOG_SCHEMA_VERSION,
             entries: Vec::new(),
+            watched_folders: Vec::new(),
         }
     }
 }
@@ -67,6 +72,7 @@ pub fn load_catalog(data_dir: &Path) -> Result<CatalogFile> {
             card.normalize_legacy_category();
         }
     }
+    catalog.watched_folders = dedup_paths(catalog.watched_folders);
     Ok(catalog)
 }
 
@@ -81,10 +87,52 @@ pub fn save_catalog(data_dir: &Path, catalog: &CatalogFile) -> Result<()> {
             card.normalize_legacy_category();
         }
     }
+    normalized.watched_folders = dedup_paths(normalized.watched_folders);
 
     let mut payload = serde_json::to_vec_pretty(&normalized)?;
     payload.push(b'\n');
     atomic_write_file(&path, &payload, None)
+}
+
+pub(crate) fn path_key(path: &Path) -> String {
+    let normalized = normalize_for_key(path);
+    let raw = normalized.to_string_lossy();
+    #[cfg(windows)]
+    {
+        raw.to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        raw.into_owned()
+    }
+}
+
+pub(crate) fn paths_equal(a: &Path, b: &Path) -> bool {
+    path_key(a) == path_key(b)
+}
+
+fn normalize_for_key(path: &Path) -> PathBuf {
+    if let Ok(canon) = dunce::canonicalize(path) {
+        return canon;
+    }
+    // Remove barras finais redundantes mantendo prefixos como `C:\` ou `/`.
+    path.components().collect()
+}
+
+pub(crate) fn dedup_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for raw in paths {
+        if raw.as_os_str().is_empty() {
+            continue;
+        }
+        let normalized = normalize_for_key(&raw);
+        let key = path_key(&normalized);
+        if seen.insert(key) {
+            out.push(normalized);
+        }
+    }
+    out
 }
 
 /// Busca uma entrada pelo `id`.
@@ -92,9 +140,7 @@ pub fn find_entry<'a>(catalog: &'a CatalogFile, id: &str) -> Option<&'a CatalogE
     catalog.entries.iter().find(|entry| entry.id == id)
 }
 
-/// Adiciona uma nova entrada ao catálogo, validando `id` e unicidade.
-/// Nunca escreve arquivos dentro da pasta da ferramenta.
-pub fn add_entry(data_dir: &Path, mut entry: CatalogEntry) -> Result<CatalogFile> {
+pub(crate) fn validate_and_normalize_entry(entry: &mut CatalogEntry) -> Result<()> {
     if !is_valid_tool_id(&entry.id) {
         return Err(CoreError::InvalidManifest(format!(
             "id inválido: {:?}",
@@ -128,6 +174,13 @@ pub fn add_entry(data_dir: &Path, mut entry: CatalogEntry) -> Result<CatalogFile
         }
         card.normalize_legacy_category();
     }
+    Ok(())
+}
+
+/// Adiciona uma nova entrada ao catálogo, validando `id` e unicidade.
+/// Nunca escreve arquivos dentro da pasta da ferramenta.
+pub fn add_entry(data_dir: &Path, mut entry: CatalogEntry) -> Result<CatalogFile> {
+    validate_and_normalize_entry(&mut entry)?;
 
     let mut catalog = load_catalog(data_dir)?;
     if catalog.entries.iter().any(|e| e.id == entry.id) {
@@ -137,6 +190,107 @@ pub fn add_entry(data_dir: &Path, mut entry: CatalogEntry) -> Result<CatalogFile
     catalog.entries.sort_by(|a, b| a.id.cmp(&b.id));
     save_catalog(data_dir, &catalog)?;
     Ok(catalog)
+}
+
+/// Adiciona múltiplas entradas ao catálogo atomicamente, validando todas antes de gravar.
+pub fn add_entries_batch(data_dir: &Path, mut entries: Vec<CatalogEntry>) -> Result<CatalogFile> {
+    if entries.is_empty() {
+        return load_catalog(data_dir);
+    }
+    let mut batch_ids = BTreeSet::new();
+    for entry in &mut entries {
+        validate_and_normalize_entry(entry)?;
+        if !batch_ids.insert(entry.id.clone()) {
+            return Err(CoreError::AlreadyExists(entry.id.clone()));
+        }
+    }
+
+    let mut catalog = load_catalog(data_dir)?;
+    for entry in &entries {
+        if catalog.entries.iter().any(|e| e.id == entry.id) {
+            return Err(CoreError::AlreadyExists(entry.id.clone()));
+        }
+    }
+    catalog.entries.extend(entries);
+    catalog.entries.sort_by(|a, b| a.id.cmp(&b.id));
+    save_catalog(data_dir, &catalog)?;
+    Ok(catalog)
+}
+
+/// Atualiza o caminho da pasta de uma entrada existente em `catalog.json`.
+pub fn relocate_entry(data_dir: &Path, id: &str, new_path: &Path) -> Result<CatalogEntry> {
+    if !new_path.is_dir() {
+        return Err(CoreError::CwdInvalid(format!(
+            "pasta não encontrada: {}",
+            new_path.display()
+        )));
+    }
+    let resolved = dunce::canonicalize(new_path).map_err(|err| {
+        CoreError::CwdInvalid(format!(
+            "pasta inacessível ({}): {err}",
+            new_path.display()
+        ))
+    })?;
+    let mut catalog = load_catalog(data_dir)?;
+    let entry = catalog
+        .entries
+        .iter_mut()
+        .find(|e| e.id == id)
+        .ok_or_else(|| CoreError::ToolNotFound(id.to_string()))?;
+    entry.path = resolved;
+    let updated = entry.clone();
+    save_catalog(data_dir, &catalog)?;
+    Ok(updated)
+}
+
+/// Lista as pastas vigiadas configuradas em `catalog.json`.
+pub fn list_watched_folders(data_dir: &Path) -> Result<Vec<PathBuf>> {
+    Ok(load_catalog(data_dir)?.watched_folders)
+}
+
+/// Adiciona uma pasta vigiada após validar existência e limite máximo (`MAX_WATCHED_FOLDERS`).
+pub fn add_watched_folder(data_dir: &Path, path: &Path) -> Result<Vec<PathBuf>> {
+    if !path.is_dir() {
+        return Err(CoreError::CwdInvalid(format!(
+            "pasta vigiada não encontrada: {}",
+            path.display()
+        )));
+    }
+    let resolved = dunce::canonicalize(path).map_err(|err| {
+        CoreError::CwdInvalid(format!(
+            "pasta vigiada inacessível ({}): {err}",
+            path.display()
+        ))
+    })?;
+    let mut catalog = load_catalog(data_dir)?;
+    if catalog
+        .watched_folders
+        .iter()
+        .any(|existing| paths_equal(existing, &resolved))
+    {
+        return Ok(catalog.watched_folders);
+    }
+    if catalog.watched_folders.len() >= MAX_WATCHED_FOLDERS {
+        return Err(CoreError::InvalidArgs(format!(
+            "limite máximo de {MAX_WATCHED_FOLDERS} pastas vigiadas atingido"
+        )));
+    }
+    catalog.watched_folders.push(resolved);
+    save_catalog(data_dir, &catalog)?;
+    Ok(catalog.watched_folders)
+}
+
+/// Remove uma pasta vigiada de `catalog.json`.
+pub fn remove_watched_folder(data_dir: &Path, path: &Path) -> Result<Vec<PathBuf>> {
+    let mut catalog = load_catalog(data_dir)?;
+    let before = catalog.watched_folders.len();
+    catalog
+        .watched_folders
+        .retain(|existing| !paths_equal(existing, path));
+    if catalog.watched_folders.len() != before {
+        save_catalog(data_dir, &catalog)?;
+    }
+    Ok(catalog.watched_folders)
 }
 
 /// Atualiza a ficha externa (`card`) de uma entrada existente no catálogo.

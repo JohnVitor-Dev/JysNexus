@@ -181,4 +181,45 @@ fn ledger_de_integracoes_no_arquivo() {
         .delete_integration(Agent::Copilot, IntegrationKind::Skill, "exemplo-skill")
         .unwrap();
     assert!(store.list_integrations().unwrap().is_empty());
+
+    // Todos os 5 agentes persistem e são lidos do ledger sem erro.
+    for agent in Agent::ALL {
+        let entry = IntegrationRecord {
+            agent,
+            kind: IntegrationKind::Skill,
+            tool_id: format!("skill-{}", agent.id()),
+            target_path: format!("C:\\ws\\{}", agent.id()),
+            entry_key: agent.id().to_string(),
+            installed_fingerprint: "fp".into(),
+            created_at: "2026-01-01T00:00:00.000Z".into(),
+        };
+        store.upsert_integration(&entry).unwrap();
+    }
+    assert_eq!(store.list_integrations().unwrap().len(), 5);
+}
+
+#[test]
+fn list_runs_for_tool_ordena_recentes_e_limita_em_cinquenta() {
+    let store = Store::open_in_memory().unwrap();
+    for i in 0..60 {
+        let mut run = record(
+            &format!("run-{i:02}"),
+            "cli-hist",
+            &format!("2026-01-01T00:{:02}:00.000Z", i % 60),
+        );
+        run.status = RunStatus::Exited;
+        run.exit_code = Some(0);
+        store.insert_run(&run).unwrap();
+    }
+    let other = record("other-1", "outra", "2026-01-02T00:00:00.000Z");
+    store.insert_run(&other).unwrap();
+
+    let runs = store.list_runs_for_tool("cli-hist", 100).unwrap();
+    assert_eq!(runs.len(), 50);
+    assert_eq!(runs[0].id, "run-59");
+    assert!(runs.iter().all(|r| r.tool_id == "cli-hist"));
+
+    let top5 = store.list_runs_for_tool("cli-hist", 5).unwrap();
+    assert_eq!(top5.len(), 5);
+    assert!(store.list_runs_for_tool("cli-hist", 0).unwrap().is_empty());
 }

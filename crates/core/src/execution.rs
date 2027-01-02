@@ -38,6 +38,16 @@ const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 ///
 /// Sem shell implícito: `argv[0]` é resolvido via `paths::resolve_command`.
 pub fn resolve_action_command(tool: &Tool, action: ActionKind) -> Result<ResolvedCommand> {
+    resolve_action_command_with_override(tool, action, None)
+}
+
+/// Resolve o comando declarado por uma ação, aplicando opcionalmente `args_override`
+/// mantendo `argv[0]` (executável) e `cwd` originais da ficha.
+pub fn resolve_action_command_with_override(
+    tool: &Tool,
+    action: ActionKind,
+    args_override: Option<&[String]>,
+) -> Result<ResolvedCommand> {
     let (argv, cwd) = match action {
         ActionKind::Open => {
             let open = tool.actions.open.as_ref().ok_or_else(|| {
@@ -88,7 +98,18 @@ pub fn resolve_action_command(tool: &Tool, action: ActionKind) -> Result<Resolve
         )));
     }
 
-    resolve_argv_for_tool(&tool.dir, argv, cwd)
+    let final_argv: Vec<String> = match args_override {
+        Some(override_args) => {
+            let mut combined = Vec::with_capacity(1 + override_args.len());
+            combined.push(argv[0].clone());
+            combined.extend(override_args.iter().cloned());
+            combined
+        }
+        None => argv.to_vec(),
+    };
+    crate::manifest::validate_argv(&final_argv)?;
+
+    resolve_argv_for_tool(&tool.dir, &final_argv, cwd)
 }
 
 /// Resolve `raw_argv` e `cwd` (opcional; padrão `tool_dir`) sem shell implícito.
@@ -140,7 +161,11 @@ impl RunManager {
 
     /// Inicia diretamente uma ação declarada pela ferramenta (após confirmação simples na UI).
     pub async fn start_action(&self, tool: &Tool, request: RunActionRequest) -> Result<RunRecord> {
-        let command = resolve_action_command(tool, request.action)?;
+        let command = resolve_action_command_with_override(
+            tool,
+            request.action,
+            request.args_override.as_deref(),
+        )?;
         self.launch(tool, request.action, command).await
     }
 
